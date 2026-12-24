@@ -1,0 +1,11 @@
+#!/bin/sh
+set -eu
+
+cd "$(git rev-parse --show-toplevel)"
+make fmt
+
+if ! git diff --quiet; then
+  echo "Unstaged changes remain after formatting."
+  echo "Review and stage the intended changes, then commit again."
+  exit 1
+fi

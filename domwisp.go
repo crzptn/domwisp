@@ -1,0 +1,26 @@
+// Package domwisp provides a non-visual browser for Go programs.
+// Create a session per user, call its methods serially and close it when done.
+// The worker and cmd subpackages provide optional JSON Lines and CLI adapters.
+package domwisp
+
+import "github.com/crzptn/domwisp/core"
+
+// These aliases keep the public API interchangeable with the core engine.
+type (
+	Config   = core.Config
+	Session  = core.Session
+	Action   = core.Action
+	Snapshot = core.Snapshot
+	Control  = core.Control
+)
+
+var (
+	ErrOrigin = core.ErrOrigin
+	ErrPost   = core.ErrPost
+	ErrTarget = core.ErrTarget
+)
+
+// New creates a browser session for the configured origin.
+func New(cfg Config) (*Session, error) {
+	return core.New(cfg)
+}
