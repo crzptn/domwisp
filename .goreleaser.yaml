@@ -21,6 +21,7 @@ archives:
         formats: [zip]
     files:
       - README.md
+      - LICENCE
 
 checksum:
   name_template: checksums.txt
