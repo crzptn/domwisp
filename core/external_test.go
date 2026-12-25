@@ -2,7 +2,6 @@ package core
 
 import (
 	"errors"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -31,10 +30,7 @@ func TestExternalBrowsing(t *testing.T) {
 			return
 		}
 		http.SetCookie(w, &http.Cookie{Name: "sid", Value: "primary", Path: "/"})
-		io.WriteString(w, `<html><script>localStorage.token='primary';sessionStorage.tab='primary'</script>
-			<a href="https://docs.app.example">Docs</a>
-			<a href="https://docs.app.example" onclick="this.href='https://unexpected.example'">Modified</a>
-			<form action="https://docs.app.example" method="post"><button>Submit</button></form>`)
+		http.ServeFile(w, r, "../test-data/browser/external-links.html")
 	})
 	visits := 0
 	s.external = testTransport(func(w http.ResponseWriter, r *http.Request) {
@@ -56,13 +52,7 @@ func TestExternalBrowsing(t *testing.T) {
 			if visits == 2 && r.Header.Get("Cookie") != "visitor=second" {
 				t.Error("lost external cookie")
 			}
-			io.WriteString(w, `<html><script>
-			document.title = [localStorage.token,sessionStorage.tab,document.cookie].join('|')
-			document.cookie='visitor=second; Path=/'
-			localStorage.token='external'
-			sessionStorage.tab='external'
-			fetch('https://app.example/sensitive').catch(()=>{})
-			</script><form method=post><button>External post</button></form>`)
+			http.ServeFile(w, r, "../test-data/browser/external-profile.html")
 		default:
 			t.Errorf("unexpected request to %s", r.URL)
 		}

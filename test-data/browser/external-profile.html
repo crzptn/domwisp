@@ -1,0 +1,9 @@
+<!doctype html>
+<script>
+  document.title = [localStorage.token, sessionStorage.tab, document.cookie].join('|')
+  document.cookie = 'visitor=second; Path=/'
+  localStorage.token = 'external'
+  sessionStorage.tab = 'external'
+  fetch('https://app.example/sensitive').catch(() => {})
+</script>
+<form method="post"><button>External post</button></form>

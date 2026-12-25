@@ -1,0 +1,11 @@
+<!doctype html>
+<form data-token="private">
+  <input name="password" type="password">
+  <input type="hidden" value="private">
+  <textarea>private</textarea>
+  <div contenteditable><span id="draft">private</span></div>
+  <script>const token = 'private'</script>
+  <!-- private -->
+  <a href="/help?token=private#private">Café &amp; 🍵</a>
+  <button type="button" onclick="document.title = document.querySelector('input').value === 'private' ? 'Intact' : 'Lost'">Check</button>
+</form>

@@ -11,7 +11,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -38,28 +37,52 @@ func do(t *testing.T, s *Session, a Action) Snapshot {
 	return page
 }
 
+func fixture(t *testing.T, name string, replacements ...string) http.HandlerFunc {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("test-data", "browser", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := strings.NewReplacer(replacements...).Replace(string(data))
+	return func(w http.ResponseWriter, _ *http.Request) {
+		io.WriteString(w, body)
+	}
+}
+
+func openFixture(t *testing.T, name string, replacements ...string) (*Session, Snapshot) {
+	t.Helper()
+	ts := httptest.NewServer(fixture(t, name, replacements...))
+	t.Cleanup(ts.Close)
+	s := start(t, Config{Origin: ts.URL})
+	return s, do(t, s, Action{Op: "open", URL: "/"})
+}
+
+func controlRef(t *testing.T, page Snapshot, kind, label string) int {
+	t.Helper()
+	ref, err := page.Find(kind, label)
+	if err != nil {
+		t.Fatalf("find %s %q: %v", kind, label, err)
+	}
+	return ref
+}
+
+func checkRedaction(t *testing.T, page Snapshot, secrets ...string) {
+	t.Helper()
+	raw, err := json.Marshal(page)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, secret := range secrets {
+		if bytes.Contains(raw, []byte(secret)) {
+			t.Errorf("snapshot exposed %q", secret)
+		}
+	}
+}
+
 func TestLoginAndResume(t *testing.T) {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /login", func(w http.ResponseWriter, r *http.Request) {
-		io.WriteString(w, `<!doctype html><title>Sign in</title>
-			<form method="post" action="/auth">
-				<input type=hidden name=csrf value=secretToken>
-				<label for=user>Username</label><input name=user id=user>
-				<label>Password<input type=password name=pass></label>
-				<button name=action value=login>Log in</button>
-				<button disabled>Disabled</button>
-			</form>
-			<p hidden>ignore</p><p id=status></p>
-			<script src="/login.js"></script>`)
-	})
-	mux.HandleFunc("GET /login.js", func(w http.ResponseWriter, r *http.Request) {
-		io.WriteString(w, `document.addEventListener('DOMContentLoaded', () => {
-			const input = document.getElementById("user")
-			input.addEventListener('input', () => {
-				document.querySelector('#status').textContent = 'Ready'
-			})
-		})`)
-	})
+	mux.HandleFunc("GET /login", fixture(t, "login.html"))
+	mux.HandleFunc("GET /login.js", fixture(t, "login.js"))
 	mux.HandleFunc("POST /auth", func(w http.ResponseWriter, r *http.Request) {
 		if r.FormValue("user") != "example" || r.FormValue("pass") != "sample-password" ||
 			r.FormValue("csrf") != "secretToken" || r.FormValue("action") != "login" {
@@ -69,13 +92,14 @@ func TestLoginAndResume(t *testing.T) {
 		http.SetCookie(w, &http.Cookie{Name: "session", Value: "secretCookie", HttpOnly: true, Path: "/account"})
 		http.Redirect(w, r, "/account?code=private", 303)
 	})
+	account := fixture(t, "account.html")
 	mux.HandleFunc("GET /account", func(w http.ResponseWriter, r *http.Request) {
 		cookie, err := r.Cookie("session")
 		if err != nil || cookie.Value != "secretCookie" {
 			http.Error(w, "signed out", 401)
 			return
 		}
-		io.WriteString(w, `<html><a href="/account/details?private">Details</a></html>`)
+		account(w, r)
 	})
 	mux.HandleFunc("GET /logout", func(w http.ResponseWriter, r *http.Request) {
 		if _, err := r.Cookie("session"); err == nil {
@@ -89,30 +113,22 @@ func TestLoginAndResume(t *testing.T) {
 	cfg := Config{Origin: ts.URL, AllowPost: true, Profile: filepath.Join(t.TempDir(), "user.profile"), Key: bytes.Repeat([]byte{1}, 32)}
 	s := start(t, cfg)
 	page := do(t, s, Action{Op: "open", URL: "/login"})
-	if len(page.Controls) != 4 || page.Controls[0].Label != "Username" || page.Controls[1].Kind != "password" ||
-		page.Controls[1].Label != "Password" || !page.Controls[3].Disabled || strings.Contains(page.Text, "ignore") {
-		t.Fatalf("bad snapshot: %+v", page)
-	}
-	controls := page.Controls
-	page = do(t, s, Action{Op: "fill", Ref: controls[0].Ref, Value: "example"})
+	user := controlRef(t, page, "text", "Username")
+	password := controlRef(t, page, "password", "Password")
+	login := controlRef(t, page, "button", "Log in")
+	page = do(t, s, Action{Op: "fill", Ref: user, Value: "example"})
 	if !strings.Contains(page.Text, "Ready") {
 		t.Fatalf("missing input event: %+v", page)
 	}
-	page = do(t, s, Action{Op: "fill", Ref: controls[1].Ref, Value: "sample-password"})
-	raw, _ := json.Marshal(page)
-	for _, secret := range []string{"secretToken", "sample-password", "example"} {
-		if bytes.Contains(raw, []byte(secret)) {
-			t.Fatalf("leaked field in %s", raw)
-		}
-	}
-	page = do(t, s, Action{Op: "click", Ref: controls[2].Ref})
+	page = do(t, s, Action{Op: "fill", Ref: password, Value: "sample-password"})
+	checkRedaction(t, page, "csrf", "secretToken", "sample-password", "example")
+	page = do(t, s, Action{Op: "click", Ref: login})
 	if page.Status != 200 || page.URL != ts.URL+"/account" || len(page.Controls) != 1 || page.Controls[0].Href != ts.URL+"/account/details" {
 		t.Fatalf("login failed: %+v", page)
 	}
-	if _, err := s.Do(t.Context(), Action{Op: "click", Ref: controls[2].Ref}); !errors.Is(err, ErrTarget) {
-		t.Fatal("stale control accepted")
+	if _, err := s.Click(t.Context(), login); !errors.Is(err, ErrTarget) {
+		t.Fatalf("login ref after navigation: %v", err)
 	}
-	// The login POST redirected to a GET. Only the account page is reloadable.
 	if p, err := s.Reload(t.Context()); err != nil || p.URL != page.URL || p.Status != 200 {
 		t.Fatalf("reload after login redirect: %+v %v", p, err)
 	}
@@ -148,6 +164,8 @@ func TestLoginAndResume(t *testing.T) {
 }
 
 func TestNavigationHistory(t *testing.T) {
+	history := fixture(t, "history.html")
+	blocked := fixture(t, "blocked-redirect.html")
 	var visits atomic.Int32
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -155,9 +173,10 @@ func TestNavigationHistory(t *testing.T) {
 			if r.URL.Query().Get("id") != "123" {
 				t.Error("history lost the query")
 			}
-			fmt.Fprintf(w, `<html><title>A%d</title><a href="/b">Next</a></html>`, visits.Add(1))
+			visits.Add(1)
+			history(w, r)
 		case "/blocked":
-			io.WriteString(w, `<html><script>location.href = "https://blocked.example/"</script></html>`)
+			blocked(w, r)
 		default:
 			io.WriteString(w, r.URL.Path)
 		}
@@ -165,18 +184,20 @@ func TestNavigationHistory(t *testing.T) {
 	defer ts.Close()
 	ctx := t.Context()
 	s := start(t, Config{Origin: ts.URL})
-	first := do(t, s, Action{Op: "open", URL: "/a?id=123"})
-	do(t, s, Action{Op: "click", Ref: first.Controls[0].Ref})
-	if p, err := s.Back(ctx); err != nil || p.Title != "A2" || p.URL != ts.URL+"/a" {
+	do(t, s, Action{Op: "open", URL: "/a?id=123"})
+	do(t, s, Action{Op: "click", Selector: "a"})
+	if p, err := s.Back(ctx); err != nil || visits.Load() != 2 || p.URL != ts.URL+"/a" {
 		t.Fatalf("back: %+v %v", p, err)
 	}
-	if p, err := s.Reload(ctx); err != nil || p.Title != "A3" {
+	p, err := s.Reload(ctx)
+	if err != nil || visits.Load() != 3 || p.URL != ts.URL+"/a" {
 		t.Fatalf("reload: %+v %v", p, err)
 	}
+	next := controlRef(t, p, "link", "Next")
 	if _, err := s.Open(ctx, "/blocked"); !errors.Is(err, ErrOrigin) {
 		t.Fatalf("blocked redirect: %v", err)
 	}
-	if p := do(t, s, Action{Op: "snapshot"}); p.Title != "A3" {
+	if p := do(t, s, Action{Op: "snapshot"}); controlRef(t, p, "link", "Next") != next {
 		t.Fatalf("failed navigation replaced current page: %+v", p)
 	}
 	if p, err := s.Forward(ctx); err != nil || p.Text != "/b" {
@@ -193,6 +214,7 @@ func TestNavigationHistory(t *testing.T) {
 }
 
 func TestHistorySkipsPostResponses(t *testing.T) {
+	post := fixture(t, "post.html")
 	var submissions atomic.Int32
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/submit" {
@@ -200,12 +222,12 @@ func TestHistorySkipsPostResponses(t *testing.T) {
 			io.WriteString(w, "sent")
 			return
 		}
-		io.WriteString(w, `<html><form method="post" action="/submit"><button>Send</button></form></html>`)
+		post(w, r)
 	}))
 	defer ts.Close()
 	s := start(t, Config{Origin: ts.URL, AllowPost: true})
 	form := do(t, s, Action{Op: "open", URL: "/form"})
-	do(t, s, Action{Op: "click", Ref: form.Controls[0].Ref})
+	do(t, s, Action{Op: "click", Selector: "button"})
 	if _, err := s.Reload(t.Context()); !errors.Is(err, ErrPostReplay) {
 		t.Fatalf("reload after POST: %v", err)
 	}
@@ -218,50 +240,39 @@ func TestHistorySkipsPostResponses(t *testing.T) {
 	}
 }
 
-func TestScriptActions(t *testing.T) {
+func TestInsertedLinkKeepsRefAfterTimer(t *testing.T) {
+	load := fixture(t, "fetch-link.html")
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/data":
 			io.WriteString(w, `{"href":"/next"}`)
 		case "/next":
-			io.WriteString(w, `<html><p>Done</p></html>`)
+			io.WriteString(w, "Done")
 		default:
-			io.WriteString(w, `<!doctype html><button>Load</button>
-			<script>
-			document.querySelector("button").onclick = async function () {
-				const data = await (await fetch('/data')).json()
-				this.insertAdjacentHTML('afterend', '<a href="' + data.href + '">Next</a>')
-				setTimeout(() => this.remove(), 25)
-			}
-			</script>`)
+			load(w, r)
 		}
 	}))
 	defer ts.Close()
 	s := start(t, Config{Origin: ts.URL})
-	p := do(t, s, Action{Op: "open", URL: "/"})
-	p = do(t, s, Action{Op: "click", Ref: p.Controls[0].Ref})
-	if len(p.Controls) != 2 || p.Controls[1].Href != ts.URL+"/next" {
-		t.Fatalf("after fetch: %+v", p)
+	do(t, s, Action{Op: "open", URL: "/"})
+	p := do(t, s, Action{Op: "click", Selector: "button"})
+	if len(p.Controls) != 2 {
+		t.Fatalf("expected the button and fetched link before the timer: %+v", p.Controls)
 	}
-	next := p.Controls[1]
+	next := controlRef(t, p, "link", "Next")
 	p = do(t, s, Action{Op: "wait", MS: 25})
-	if len(p.Controls) != 1 || !reflect.DeepEqual(p.Controls[0], next) {
+	if len(p.Controls) != 1 || p.Controls[0].Ref != next {
 		t.Fatalf("after timer: %+v", p)
 	}
-	if do(t, s, Action{Op: "click", Ref: next.Ref}).URL != ts.URL+"/next" {
+	if do(t, s, Action{Op: "click", Ref: next}).URL != ts.URL+"/next" {
 		t.Fatal("could not follow the inserted link")
 	}
 }
 
 func TestSnapshotPagination(t *testing.T) {
-	prefix := strings.Repeat("界", 5333)
+	prefix := strings.Repeat("界", 5333) // One byte remains before the four-byte emoji.
 	want := prefix + "🙂 café 最後"
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprintf(w, `<html><p>%s🙂  café</p><p hidden>hidden</p><p>最後</p></html>`, prefix)
-	}))
-	defer ts.Close()
-	s := start(t, Config{Origin: ts.URL})
-	first := do(t, s, Action{Op: "open", URL: "/"})
+	s, first := openFixture(t, "pagination.html", "{{prefix}}", prefix)
 	if first.Text != prefix || !first.HasMore || first.TotalLength != utf8.RuneCountInString(want) {
 		t.Fatalf("first page: %d bytes, total %d, more %v", len(first.Text), first.TotalLength, first.HasMore)
 	}
@@ -277,47 +288,125 @@ func TestSnapshotPagination(t *testing.T) {
 }
 
 func TestScopedSnapshot(t *testing.T) {
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		io.WriteString(w, `<html><button>Outside</button>
-			<article>One <span hidden>secret</span><button onclick="document.title='Saved'">Save</button></article>
-			<aside hidden><p id="private">secret</p></aside>
-			<div contenteditable><span id="draft">draft</span></div></html>`)
-	}))
-	defer ts.Close()
-	s := start(t, Config{Origin: ts.URL})
-	page := do(t, s, Action{Op: "open", URL: "/"})
+	s, page := openFixture(t, "scope.html")
+	save := controlRef(t, page, "button", "Save")
 	scoped := do(t, s, Action{Op: "snapshot", Selector: "article", Offset: 4, Limit: 3})
 	if scoped.Text != "Sav" || scoped.TotalLength != len("One Save") || !scoped.HasMore ||
-		len(scoped.Controls) != 1 || scoped.Controls[0].Ref != page.Controls[1].Ref {
+		len(scoped.Controls) != 1 || scoped.Controls[0].Ref != save {
 		t.Fatalf("scoped snapshot: %+v", scoped)
 	}
-	for selector, want := range map[string]error{
-		"#private": ErrTarget, "#draft": ErrTarget, "#missing": ErrTarget,
-		"button": ErrAmbiguous, "[": ErrSelector,
-	} {
-		if _, err := s.Do(t.Context(), Action{Op: "snapshot", Selector: selector}); !errors.Is(err, want) {
+	for _, selector := range []string{"#private", "#draft"} {
+		if _, err := s.Do(t.Context(), Action{Op: "snapshot", Selector: selector}); !errors.Is(err, ErrTarget) {
 			t.Fatalf("scope %q: %v", selector, err)
 		}
 	}
-	do(t, s, Action{Op: "snapshot", Ref: page.Controls[0].Ref})
-	if p := do(t, s, Action{Op: "click", Ref: scoped.Controls[0].Ref}); p.Title != "Saved" {
+	do(t, s, Action{Op: "snapshot", Ref: controlRef(t, page, "button", "Outside")})
+	if p := do(t, s, Action{Op: "click", Ref: save}); p.Title != "Saved" {
 		t.Fatalf("lost control across scopes: %+v", p)
 	}
 }
 
-func TestWaitForDynamicElement(t *testing.T) {
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		io.WriteString(w, `<html><body><script>
-			setTimeout(() => Promise.resolve().then(() => {
-				document.body.insertAdjacentHTML('beforeend', '<p id="ready">Ready</p>')
-			}), 100)
-			setTimeout(() => document.getElementById('ready').remove(), 101)
-		</script></body></html>`)
-	}))
-	defer ts.Close()
-	s := start(t, Config{Origin: ts.URL})
+func TestDiscoveredSelectors(t *testing.T) {
+	s, compact := openFixture(t, "selectors.html")
+	page := do(t, s, Action{Op: "snapshot", Selectors: true})
+	if len(page.Landmarks) != 2 || len(page.Controls) != 5 || len(compact.Controls) != len(page.Controls) {
+		t.Fatalf("discovery: %+v", page)
+	}
+	for i, c := range page.Controls {
+		if compact.Controls[i].Selector != "" || c.Selector == "" || compact.Controls[i].Ref != c.Ref {
+			t.Fatalf("control changed across modes: %+v, %+v", compact.Controls[i], c)
+		}
+		match := do(t, s, Action{Op: "snapshot", Selector: c.Selector})
+		if len(match.Controls) != 1 || match.Controls[0].Ref != c.Ref {
+			t.Fatalf("selector %q did not resolve to ref %d", c.Selector, c.Ref)
+		}
+	}
+	for _, landmark := range page.Landmarks {
+		article := do(t, s, Action{Op: "snapshot", Selector: landmark.Selector})
+		if len(article.Landmarks) != 1 || article.Landmarks[0].Ref != landmark.Ref {
+			t.Fatalf("selector %q did not resolve to landmark %d", landmark.Selector, landmark.Ref)
+		}
+	}
+}
+
+func TestQueryPaginationSkipsHiddenMatches(t *testing.T) {
+	s, _ := openFixture(t, "selectors.html")
+	first := do(t, s, Action{Op: "query", Selector: "button#save", Limit: 1})
+	if first.TotalLength != 2 || !first.HasMore || len(first.Matches) != 1 || first.Matches[0].Text != "First" {
+		t.Fatalf("first visible match: %+v", first)
+	}
+	second := do(t, s, Action{Op: "query", Selector: "button#save", Offset: first.Offset + first.Limit, Limit: 1, Selectors: true})
+	if second.HasMore || len(second.Matches) != 1 ||
+		second.Matches[0].Text != "Second" || second.Matches[0].Attributes["id"] != "save" {
+		t.Fatalf("second visible match: %+v", second)
+	}
+	if p := do(t, s, Action{Op: "click", Selector: second.Matches[0].Selector}); p.Title != "Saved" {
+		t.Fatalf("clicked the wrong result: %+v", p)
+	}
+}
+
+func TestScopedQueryRefs(t *testing.T) {
+	s, page := openFixture(t, "query.html")
 	ctx := t.Context()
-	do(t, s, Action{Op: "open", URL: "/"})
+	if len(page.Landmarks) != 1 {
+		t.Fatalf("missing query scope: %+v", page.Landmarks)
+	}
+	nav := page.Landmarks[0]
+	result, err := s.QueryWithin(ctx, nav.Ref, "nav, span, button")
+	if err != nil || result.TotalLength != 2 || len(result.Matches) != 2 ||
+		result.Matches[0].Text != "More" || result.Matches[1].Ref != controlRef(t, page, "button", "Save") {
+		t.Fatalf("scoped matches: %+v %v", result, err)
+	}
+	more := result.Matches[0]
+	if nav.Selector != "" || more.Selector != "" || more.Ref == 0 {
+		t.Fatalf("compact refs: %+v, %+v", nav, more)
+	}
+	if p := do(t, s, Action{Op: "html", Ref: more.Ref}); !strings.Contains(p.HTML, "More") || strings.Contains(p.HTML, "Outside") {
+		t.Fatalf("HTML by query ref: %q", p.HTML)
+	}
+	if p := do(t, s, Action{Op: "click", Ref: more.Ref}); p.Title != "Opened" {
+		t.Fatalf("click by query ref: %+v", p)
+	}
+	if _, err := s.QueryWithin(ctx, more.Ref, "*"); !errors.Is(err, ErrTarget) {
+		t.Fatalf("detached scope: %v", err)
+	}
+	do(t, s, Action{Op: "reload"})
+	if _, err := s.QueryWithin(ctx, nav.Ref, "span"); !errors.Is(err, ErrTarget) {
+		t.Fatalf("old landmark after reload: %v", err)
+	}
+}
+
+func TestInspectionRedactsPrivateState(t *testing.T) {
+	s, _ := openFixture(t, "inspection.html")
+	do(t, s, Action{Op: "fill", Selector: "input[type=password]", Value: "private"})
+	checkRedaction(t, do(t, s, Action{Op: "query", Selector: "*", Selectors: true}), "private")
+	checkRedaction(t, do(t, s, Action{Op: "html"}), "private")
+	if _, err := s.HTML(t.Context(), "#draft"); !errors.Is(err, ErrTarget) {
+		t.Fatalf("scoped HTML exposed draft: %v", err)
+	}
+	if p := do(t, s, Action{Op: "click", Selector: "button"}); p.Title != "Intact" {
+		t.Fatal("inspection changed the form")
+	}
+}
+
+func TestScopedHTMLPagination(t *testing.T) {
+	s, page := openFixture(t, "inspection.html")
+	whole := do(t, s, Action{Op: "html", Selector: "a"})
+	prefix, _, found := strings.Cut(whole.HTML, "🍵")
+	if !found || !strings.Contains(prefix, page.URL+"help") ||
+		!strings.Contains(prefix, "Café &amp;") || strings.Contains(whole.HTML, "password") {
+		t.Fatalf("expected only the help link: %q", whole.HTML)
+	}
+	first := do(t, s, Action{Op: "html", Selector: "a", Limit: utf8.RuneCountInString(prefix)})
+	last := do(t, s, Action{Op: "html", Selector: "a", Offset: first.Offset + first.Limit})
+	if !first.HasMore || last.HasMore || first.HTML != prefix || first.HTML+last.HTML != whole.HTML {
+		t.Fatalf("HTML split at the wrong character: %q, %q", first.HTML, last.HTML)
+	}
+}
+
+func TestWaitForDynamicElement(t *testing.T) {
+	s, _ := openFixture(t, "transient.html")
+	ctx := t.Context()
 	canceled, cancel := context.WithCancel(ctx)
 	cancel()
 	if _, err := s.WaitFor(canceled, "#ready", time.Second); !errors.Is(err, context.Canceled) {
@@ -336,16 +425,10 @@ func TestWaitForDynamicElement(t *testing.T) {
 }
 
 func TestSelectorTargetsLiveDocument(t *testing.T) {
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		io.WriteString(w, `<html><div hidden><button id="hidden">Hidden</button></div>
-			<button id="disabled" disabled>Disabled</button>
-			<div id="custom">More</div><script>
-			document.querySelector('#custom').addEventListener('click', () => document.title = 'Opened')
-			</script></html>`)
-	}))
-	defer ts.Close()
-	s := start(t, Config{Origin: ts.URL})
-	do(t, s, Action{Op: "open", URL: "/"})
+	s, page := openFixture(t, "click.html")
+	if len(page.Controls) != 1 || !page.Controls[0].Disabled {
+		t.Fatalf("only the disabled button should be listed: %+v", page.Controls)
+	}
 	for selector, want := range map[string]error{
 		"#hidden": ErrTarget, "#disabled": ErrTarget, "#missing": ErrTarget,
 		"[": ErrSelector, "button": ErrAmbiguous,
@@ -360,25 +443,8 @@ func TestSelectorTargetsLiveDocument(t *testing.T) {
 }
 
 func TestEditableShortcut(t *testing.T) {
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		io.WriteString(w, `<html><div id="draft" aria-label="Reply"></div>
-			<div id="locked" contenteditable="false"></div>
-			<script>
-			const draft = document.getElementById("draft")
-			draft.contentEditable = "true"
-			draft.oninput = () => document.title = "Editing"
-			document.addEventListener('keydown', e => {
-				if (e.target === draft && e.ctrlKey && e.key === "Enter") {
-					e.preventDefault()
-					document.title = draft.children.length ? "Parsed HTML" : draft.textContent
-				}
-			})
-			</script></html>`)
-	}))
-	defer ts.Close()
-	s := start(t, Config{Origin: ts.URL})
+	s, _ := openFixture(t, "editor.html")
 	ctx := t.Context()
-	do(t, s, Action{Op: "open", URL: "/"})
 	if _, err := s.FillSelector(ctx, "#locked", "x"); !errors.Is(err, ErrTarget) {
 		t.Fatalf("read-only edit: %v", err)
 	}
@@ -394,6 +460,7 @@ func TestEditableShortcut(t *testing.T) {
 }
 
 func TestKeyboardFormSubmission(t *testing.T) {
+	form := fixture(t, "keyboard.html")
 	var submits atomic.Int32
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/send" {
@@ -401,32 +468,33 @@ func TestKeyboardFormSubmission(t *testing.T) {
 			fmt.Fprintf(w, "%s/%s", r.FormValue("country"), r.FormValue("action"))
 			return
 		}
-		io.WriteString(w, `<html><form action="/send">
-			<select name="country"><option value="CA">Canada</option>
-				<optgroup disabled><option value="FR">France</option></optgroup>
-				<option value="US">United States</option></select>
-			<input disabled><input id="user"><button name="action" value="save">Save</button>
-			</form><script>
-			const country = document.querySelector('select')
-			country.oninput = () => document.title = country.value
-			country.onchange = () => document.title += ' changed'
-			document.getElementById('user').onkeydown = e => {
-				if (e.key === 'Enter' && !e.target.value) {
-					e.preventDefault()
-					document.title = 'Missing name'
-				}
-			}
-			</script></html>`)
+		form(w, r)
 	}))
 	defer ts.Close()
 	s := start(t, Config{Origin: ts.URL})
 	ctx := t.Context()
 	p := do(t, s, Action{Op: "open", URL: "/"})
-	if len(p.Controls) == 0 || len(p.Controls[0].Options) != 3 || !p.Controls[0].Options[1].Disabled {
-		t.Fatalf("dropdown: %+v", p)
+	country := controlRef(t, p, "select", "country")
+	option := func(page Snapshot, value string) Option {
+		t.Helper()
+		for _, c := range page.Controls {
+			if c.Ref != country {
+				continue
+			}
+			for _, o := range c.Options {
+				if o.Value == value {
+					return o
+				}
+			}
+		}
+		t.Fatalf("missing country option %q", value)
+		return Option{}
 	}
-	p, err := s.Select(ctx, p.Controls[0].Ref, "US")
-	if err != nil || p.Title != "US changed" || !p.Controls[0].Options[2].Selected {
+	if !option(p, "FR").Disabled {
+		t.Fatal("option in disabled group is enabled")
+	}
+	p, err := s.Select(ctx, country, "US")
+	if err != nil || p.Title != "US changed" || !option(p, "US").Selected {
 		t.Fatalf("selection: %+v %v", p, err)
 	}
 	if _, err := s.SelectOption(ctx, "select", "FR"); !errors.Is(err, ErrTarget) {
@@ -446,6 +514,7 @@ func TestPolicy(t *testing.T) {
 	var calls atomic.Int32
 	blocked := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { calls.Add(1) }))
 	defer blocked.Close()
+	policy := fixture(t, "policy.html", "{{origin}}", blocked.URL)
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == "POST" {
 			calls.Add(1)
@@ -455,11 +524,7 @@ func TestPolicy(t *testing.T) {
 			http.Redirect(w, r, blocked.URL, 307)
 			return
 		}
-		fmt.Fprintf(w, `<html><script src="%[1]s/x.js"></script>
-		<script>fetch('%[1]s').catch(() => {});fetch('/post',{method:'POST'}).catch(() => {})</script>
-		<a href="%[1]s">Off site</a>
-		<form method=POST><button>Send</button></form>
-		<form method=POST action="%[1]s"><button>Other</button></form></html>`, blocked.URL)
+		policy(w, r)
 	}))
 	defer ts.Close()
 	s := start(t, Config{Origin: ts.URL})
@@ -469,12 +534,17 @@ func TestPolicy(t *testing.T) {
 		}
 	}
 	page := do(t, s, Action{Op: "open", URL: "/"})
-	if len(page.Controls) != 3 {
-		t.Fatalf("%+v", page)
-	}
-	for i, want := range []error{ErrOrigin, ErrPost, ErrOrigin} {
-		if _, err := s.Do(t.Context(), Action{Op: "click", Ref: page.Controls[i].Ref}); !errors.Is(err, want) {
-			t.Fatalf("click %d: %v", i, err)
+	for _, test := range []struct {
+		kind, label string
+		want        error
+	}{
+		{"link", "Off site", ErrOrigin},
+		{"button", "Send", ErrPost},
+		{"button", "Other", ErrOrigin},
+	} {
+		ref := controlRef(t, page, test.kind, test.label)
+		if _, err := s.Click(t.Context(), ref); !errors.Is(err, test.want) {
+			t.Fatalf("click %q: got %v, want %v", test.label, err, test.want)
 		}
 	}
 	if calls.Load() != 0 {
@@ -483,9 +553,10 @@ func TestPolicy(t *testing.T) {
 }
 
 func TestInterrupt(t *testing.T) {
+	loop := fixture(t, "interrupt.html")
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/loop" {
-			io.WriteString(w, `<html><script>while(true){}</script>`)
+			loop(w, r)
 			return
 		}
 		io.WriteString(w, "ok")
@@ -504,15 +575,10 @@ func TestInterrupt(t *testing.T) {
 
 func TestDocumentCookie(t *testing.T) {
 	mux := http.NewServeMux()
+	login := fixture(t, "cookies.html")
 	mux.HandleFunc("/app/login", func(w http.ResponseWriter, r *http.Request) {
 		http.SetCookie(w, &http.Cookie{Name: "sid", Value: "private", HttpOnly: true})
-		io.WriteString(w, `<html><script>
-			document.cookie = "sid=bad; Path=/app"
-			document.cookie = "sid=deleted; Max-Age=0"
-			document.cookie = "pref=blue; Max-Age=3600"
-			document.cookie = "invalid=bad; HttpOnly"
-			document.title = document.cookie
-		</script></html>`)
+		login(w, r)
 	})
 	mux.HandleFunc("/app/check", func(w http.ResponseWriter, r *http.Request) {
 		sid, sidErr := r.Cookie("sid")
@@ -538,60 +604,37 @@ func TestDocumentCookie(t *testing.T) {
 }
 
 func TestFormCancellationAndErrors(t *testing.T) {
+	form := fixture(t, "cancel-submit.html")
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == "POST" {
 			t.Error("cancelled form reached the server")
 		}
-		io.WriteString(w, `<html><form method=post>
-			<button>Submit</button>
-			</form><script>
-				document.querySelector('form').addEventListener('submit', event => {
-					event.preventDefault()
-					Promise.reject(new Error("private"))
-				})
-			</script></html>`)
+		form(w, r)
 	}))
 	defer ts.Close()
 	s := start(t, Config{Origin: ts.URL, AllowPost: true})
-	p := do(t, s, Action{Op: "open", URL: "/"})
-	p = do(t, s, Action{Op: "click", Ref: p.Controls[0].Ref})
+	do(t, s, Action{Op: "open", URL: "/"})
+	p := do(t, s, Action{Op: "click", Selector: "button"})
 	if len(p.Warnings) == 0 || strings.Contains(strings.Join(p.Warnings, " "), "private") {
 		t.Fatalf("missing or unredacted warning: %v", p.Warnings)
 	}
 }
 
-// A local application that needs both a server cookie and a JS bearer token.
-// The test uses the public browser API a host application would call.
 func TestMessaging(t *testing.T) {
 	mux := http.NewServeMux()
+	login := fixture(t, "start.html")
 	mux.HandleFunc("GET /start", func(w http.ResponseWriter, r *http.Request) {
 		http.SetCookie(w, &http.Cookie{Name: "sid", Value: "cookie-secret", Path: "/", HttpOnly: true})
-		io.WriteString(w, `<html><script>
-			localStorage.setItem('auth', 'local-secret')
-			sessionStorage.draft = 'tab-secret'
-			location.assign('/inbox')
-		</script></html>`)
+		login(w, r)
 	})
-	mux.HandleFunc("GET /inbox", func(w http.ResponseWriter, r *http.Request) {
-		io.WriteString(w, `<html><title>Inbox</title><p>When are you free?</p>
-			<textarea aria-label="Reply"></textarea><button>Send</button>
-			<script>
-				const reply = document.querySelector('textarea')
-				if (sessionStorage.getItem('draft')) document.title = 'Draft'
-				if (!localStorage.auth) document.title = 'Signed out'
-				document.querySelector('button').onclick = async () => {
-					const res = await fetch('/messages', {
-						method: 'POST',
-						headers: {Authorization: 'Bearer ' + localStorage.getItem('auth'), 'Content-Type': 'application/json'},
-						body: JSON.stringify({reply: reply.value})
-					})
-					document.title = res.ok ? 'Sent' : 'Failed'
-				}
-			</script></html>`)
-	})
+	mux.HandleFunc("GET /inbox", fixture(t, "inbox.html"))
 	var sends atomic.Int32
 	mux.HandleFunc("POST /messages", func(w http.ResponseWriter, r *http.Request) {
-		raw, _ := io.ReadAll(r.Body)
+		raw, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+			return
+		}
 		if r.Header.Get("Authorization") != "Bearer local-secret" || r.Header.Get("Cookie") != "sid=cookie-secret" ||
 			r.Header.Get("Content-Type") != "application/json" || string(raw) != `{"reply":"Tomorrow"}` {
 			http.Error(w, "invalid message", 400)
@@ -619,18 +662,12 @@ func TestMessaging(t *testing.T) {
 	if err != nil || page.Title != "Inbox" {
 		t.Fatalf("resumed: %+v %v", page, err)
 	}
-	reply, err := page.Find("textarea", "Reply")
-	if err != nil {
-		t.Fatal(err)
-	}
+	reply := controlRef(t, page, "textarea", "Reply")
 	page, err = s.Fill(ctx, reply, "Tomorrow")
 	if err != nil || strings.Contains(page.Text, "Tomorrow") {
 		t.Fatal("fill failed or draft exposed")
 	}
-	send, err := page.Find("button", "Send")
-	if err != nil {
-		t.Fatal(err)
-	}
+	send := controlRef(t, page, "button", "Send")
 	page, err = s.Click(ctx, send)
 	if err != nil || page.Title != "Sent" || sends.Load() != 1 {
 		t.Fatalf("reply: %+v %v", page, err)

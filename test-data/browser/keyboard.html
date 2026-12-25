@@ -1,0 +1,22 @@
+<!doctype html>
+<form action="/send">
+  <select name="country">
+    <option value="CA">Canada</option>
+    <optgroup disabled><option value="FR">France</option></optgroup>
+    <option value="US">United States</option>
+  </select>
+  <input disabled>
+  <input id="user">
+  <button name="action" value="save">Save</button>
+</form>
+<script>
+  const country = document.querySelector('select')
+  country.oninput = () => document.title = country.value
+  country.onchange = () => document.title += ' changed'
+  document.getElementById('user').onkeydown = e => {
+    if (e.key === 'Enter' && !e.target.value) {
+      e.preventDefault()
+      document.title = 'Missing name'
+    }
+  }
+</script>

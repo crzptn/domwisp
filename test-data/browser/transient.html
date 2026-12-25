@@ -1,0 +1,8 @@
+<!doctype html>
+<body>
+<script>
+  setTimeout(() => Promise.resolve().then(() => {
+    document.body.insertAdjacentHTML('beforeend', '<p id="ready">Ready</p>')
+  }), 100)
+  setTimeout(() => document.getElementById('ready').remove(), 101)
+</script>

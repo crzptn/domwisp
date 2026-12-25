@@ -47,8 +47,8 @@ Keep a session open for multiple actions.
 domwisp worker --origin https://example.com
 ```
 
-Send one JSON command per line. Each action returns page text and controls.
-Target a control by its latest `ref` or a CSS `selector` matching one element.
+Send one JSON command per line. Use the `ref` from a control, landmark or
+query match, or target an element with a CSS `selector`.
 See the [worker guide](docs/doc.md) for command fields and a local playground.
 
 | Command | Action |
@@ -58,7 +58,11 @@ See the [worker guide](docs/doc.md) for command fields and a local playground.
 | `{"op":"forward"}` | Go to the next page after going back |
 | `{"op":"reload"}` | Refresh the current page |
 | `{"op":"snapshot"}` | Read the current page |
+| `{"op":"snapshot","selectors":true}` | Include generated CSS selectors |
 | `{"op":"snapshot","selector":"article","offset":0,"limit":4000}` | [Read part of a long page](docs/doc.md#reading-long-pages) |
+| `{"op":"query","selector":"input"}` | Find visible inputs and their refs |
+| `{"op":"query","ref":7,"selector":"a"}` | Find links inside element 7 |
+| `{"op":"html","selector":"form"}` | Inspect filtered HTML |
 | `{"op":"fill","ref":2,"value":"hello"}` | Fill a field or contenteditable region |
 | `{"op":"click","selector":"button.save"}` | Click an element |
 | `{"op":"press","key":"Control+Enter"}` | Send a key or shortcut to the focused element |

@@ -1,0 +1,8 @@
+<!doctype html>
+<script>
+  document.cookie = 'sid=bad; Path=/app'
+  document.cookie = 'sid=deleted; Max-Age=0'
+  document.cookie = 'pref=blue; Path=/app; Max-Age=3600'
+  document.cookie = 'invalid=bad; HttpOnly'
+  document.title = document.cookie
+</script>

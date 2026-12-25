@@ -1,0 +1,10 @@
+<!doctype html>
+<form method="post">
+  <button>Submit</button>
+</form>
+<script>
+  document.querySelector('form').addEventListener('submit', event => {
+    event.preventDefault()
+    Promise.reject(new Error('private'))
+  })
+</script>
