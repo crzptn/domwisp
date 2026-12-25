@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func start(t *testing.T, cfg Config) *Session {
@@ -249,6 +250,58 @@ func TestScriptActions(t *testing.T) {
 	}
 	if do(t, s, Action{Op: "click", Ref: next.Ref}).URL != ts.URL+"/next" {
 		t.Fatal("could not follow the inserted link")
+	}
+}
+
+func TestSnapshotPagination(t *testing.T) {
+	prefix := strings.Repeat("界", 5333)
+	want := prefix + "🙂 café 最後"
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, `<html><p>%s🙂  café</p><p hidden>hidden</p><p>最後</p></html>`, prefix)
+	}))
+	defer ts.Close()
+	s := start(t, Config{Origin: ts.URL})
+	first := do(t, s, Action{Op: "open", URL: "/"})
+	if first.Text != prefix || !first.HasMore || first.TotalLength != utf8.RuneCountInString(want) {
+		t.Fatalf("first page: %d bytes, total %d, more %v", len(first.Text), first.TotalLength, first.HasMore)
+	}
+	next := do(t, s, Action{Op: "snapshot", Offset: first.Offset + first.Limit, Limit: 2})
+	last := do(t, s, Action{Op: "snapshot", Offset: next.Offset + next.Limit})
+	if next.Text != "🙂 " || !next.HasMore || last.HasMore || first.Text+next.Text+last.Text != want {
+		t.Fatalf("pagination lost text at the boundary: %q, %q", next.Text, last.Text)
+	}
+	end := do(t, s, Action{Op: "snapshot", Offset: first.TotalLength})
+	if end.Text != "" || end.HasMore {
+		t.Fatalf("expected end of text, got %+v", end)
+	}
+}
+
+func TestScopedSnapshot(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `<html><button>Outside</button>
+			<article>One <span hidden>secret</span><button onclick="document.title='Saved'">Save</button></article>
+			<aside hidden><p id="private">secret</p></aside>
+			<div contenteditable><span id="draft">draft</span></div></html>`)
+	}))
+	defer ts.Close()
+	s := start(t, Config{Origin: ts.URL})
+	page := do(t, s, Action{Op: "open", URL: "/"})
+	scoped := do(t, s, Action{Op: "snapshot", Selector: "article", Offset: 4, Limit: 3})
+	if scoped.Text != "Sav" || scoped.TotalLength != len("One Save") || !scoped.HasMore ||
+		len(scoped.Controls) != 1 || scoped.Controls[0].Ref != page.Controls[1].Ref {
+		t.Fatalf("scoped snapshot: %+v", scoped)
+	}
+	for selector, want := range map[string]error{
+		"#private": ErrTarget, "#draft": ErrTarget, "#missing": ErrTarget,
+		"button": ErrAmbiguous, "[": ErrSelector,
+	} {
+		if _, err := s.Do(t.Context(), Action{Op: "snapshot", Selector: selector}); !errors.Is(err, want) {
+			t.Fatalf("scope %q: %v", selector, err)
+		}
+	}
+	do(t, s, Action{Op: "snapshot", Ref: page.Controls[0].Ref})
+	if p := do(t, s, Action{Op: "click", Ref: scoped.Controls[0].Ref}); p.Title != "Saved" {
+		t.Fatalf("lost control across scopes: %+v", p)
 	}
 }
 

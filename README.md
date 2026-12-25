@@ -58,6 +58,7 @@ See the [worker guide](docs/doc.md) for command fields and a local playground.
 | `{"op":"forward"}` | Go to the next page after going back |
 | `{"op":"reload"}` | Refresh the current page |
 | `{"op":"snapshot"}` | Read the current page |
+| `{"op":"snapshot","selector":"article","offset":0,"limit":4000}` | [Read part of a long page](docs/doc.md#reading-long-pages) |
 | `{"op":"fill","ref":2,"value":"hello"}` | Fill a field or contenteditable region |
 | `{"op":"click","selector":"button.save"}` | Click an element |
 | `{"op":"press","key":"Control+Enter"}` | Send a key or shortcut to the focused element |

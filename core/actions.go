@@ -106,14 +106,14 @@ func (p *page) target(a Action) (*html.Node, error) {
 			}
 		}
 	}
-	if n == nil || disabled(n) {
+	if n == nil || (a.Op != "snapshot" && disabled(n)) {
 		return nil, ErrTarget
 	}
 	for node := n; node != nil; node = node.Parent {
 		if node == p.doc {
 			return n, nil
 		}
-		if hidden(node) {
+		if hidden(node) || (a.Op == "snapshot" && node != n && privateContents(node)) {
 			break
 		}
 	}

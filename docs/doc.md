@@ -24,7 +24,7 @@ Every command needs an `op`. The tables list the other fields.
 | `op` | Required fields | Action |
 | --- | --- | --- |
 | `open` | `url` | Load an absolute URL or a relative path. |
-| `snapshot` | None | Read the current page without reloading. |
+| `snapshot` | None | Read the current page or a [section](#reading-long-pages) without reloading. |
 | `back` | None | Load the previous page. |
 | `forward` | None | Load the next page after going back. |
 | `reload` | None | Fetch the current page again. |
@@ -40,6 +40,30 @@ Every command needs an `op`. The tables list the other fields.
 
 History holds up to 100 entries. Back and forward skip direct POST responses.
 Reload refuses to resubmit a POST.
+
+## Reading long pages
+
+Use `offset` and `limit` to read part of the visible text. Add a CSS `selector`
+matching one element or a control `ref` to read only that element and its children.
+
+```jsonl
+{"op":"open","url":"/"}
+{"op":"snapshot","selector":"#composer","offset":0,"limit":40}
+{"op":"snapshot","selector":"#composer","offset":40,"limit":40}
+```
+
+Each snapshot reports `totalLength` for the selected text. While `hasMore` is
+true, keep the same scope and use the returned `offset + limit` as the next
+offset. Join the chunks directly, including any spaces at their edges.
+
+Offsets start at zero and count Unicode code points. The default and maximum
+`limit` is 16,000. A zero limit uses the default. Domwisp reduces the returned
+limit if needed to fit 16,000 UTF-8 bytes without splitting a character.
+
+Pagination affects only `text`. Each page includes up to 200 controls from
+the selected scope. Reading a snapshot does not scroll or trigger lazy loading.
+
+In Go, use `session.Do(ctx, domwisp.Action{Op: "snapshot", Selector: "#composer", Limit: 40})`.
 
 ## Forms and keyboard
 

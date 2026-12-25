@@ -5,19 +5,28 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/andybalholm/cascadia"
 	"golang.org/x/net/html"
 )
 
+const maxSnapshotBytes = 16000
+
 // Snapshot contains the page text and controls after an action.
+// Offset, Limit and TotalLength count Unicode code points in the visible text.
+// When HasMore is true, request the next slice at Offset + Limit.
 type Snapshot struct {
-	URL      string    `json:"url"`
-	Status   int       `json:"status"`
-	Title    string    `json:"title"`
-	Text     string    `json:"text"`
-	Controls []Control `json:"controls"`
-	Warnings []string  `json:"warnings,omitempty"`
+	URL         string    `json:"url"`
+	Status      int       `json:"status"`
+	Title       string    `json:"title"`
+	Text        string    `json:"text"`
+	Offset      int       `json:"offset"`
+	Limit       int       `json:"limit"`
+	HasMore     bool      `json:"hasMore"`
+	TotalLength int       `json:"totalLength"`
+	Controls    []Control `json:"controls"`
+	Warnings    []string  `json:"warnings,omitempty"`
 }
 
 // Control identifies an interactive element for the lifetime of its document.
@@ -72,17 +81,52 @@ func hidden(n *html.Node) bool {
 		strings.Contains(style, "display:none") || strings.Contains(style, "visibility:hidden")
 }
 
+func privateContents(n *html.Node) bool {
+	return n.Type == html.ElementNode && (n.Data == "textarea" || editable(n))
+}
+
 func visible(n *html.Node, visit func(*html.Node)) {
 	if n.Type == html.ElementNode && hidden(n) {
 		return
 	}
 	visit(n)
-	if n.Type == html.ElementNode && (n.Data == "textarea" || editable(n)) {
+	if privateContents(n) {
 		return
 	}
 	for child := range n.ChildNodes() {
 		visible(child, visit)
 	}
+}
+
+// Count the full scope while retaining only the requested slice.
+func (s *Snapshot) readText(root *html.Node) {
+	var text strings.Builder
+	write := func(r rune) {
+		pos := s.TotalLength - s.Offset
+		if pos >= 0 && pos < s.Limit {
+			if text.Len()+utf8.RuneLen(r) > maxSnapshotBytes {
+				s.Limit = pos
+			} else {
+				text.WriteRune(r)
+			}
+		}
+		s.TotalLength++
+	}
+	visible(root, func(n *html.Node) {
+		if n.Type != html.TextNode {
+			return
+		}
+		for word := range strings.FieldsSeq(n.Data) {
+			if s.TotalLength > 0 {
+				write(' ')
+			}
+			for _, r := range word {
+				write(r)
+			}
+		}
+	})
+	s.Text = text.String()
+	s.HasMore = s.TotalLength-s.Offset > s.Limit
 }
 
 func compact(s string, limit int) string {
@@ -94,6 +138,7 @@ func compact(s string, limit int) string {
 	}
 	return s
 }
+
 func visibleText(n *html.Node, limit int) string {
 	var b strings.Builder
 	visible(n, func(c *html.Node) {
@@ -117,19 +162,36 @@ func safeURL(u *url.URL) string {
 
 var titleSelector = cascadia.MustCompile("title")
 
-func (p *page) snapshot() Snapshot {
+func (p *page) snapshot(a Action) (Snapshot, error) {
+	if a.Offset < 0 || a.Limit < 0 || a.Limit > maxSnapshotBytes {
+		return Snapshot{}, errors.New("snapshot offset must be nonnegative and limit must be 0 to 16000")
+	}
+	if a.Limit == 0 {
+		a.Limit = maxSnapshotBytes
+	}
+	root := p.doc
+	if a.Selector != "" || a.Ref != 0 {
+		var err error
+		root, err = p.target(a)
+		if err != nil {
+			return Snapshot{}, err
+		}
+	}
 	s := Snapshot{
 		URL: safeURL(p.url), Status: p.status, Title: compact(textContent(cascadia.Query(p.doc, titleSelector)), 256),
-		Text: visibleText(p.doc, 16000), Controls: []Control{}, Warnings: slices.Clone(p.warnings),
+		Offset: a.Offset, Limit: a.Limit, Controls: []Control{}, Warnings: slices.Clone(p.warnings),
 	}
+	s.readText(root)
 	labels := make(map[string]string)
-	visible(p.doc, func(n *html.Node) {
+	visible(root, func(n *html.Node) {
 		if n.Type == html.ElementNode && n.Data == "label" && attr(n, "for") != "" {
 			labels[attr(n, "for")] = visibleText(n, 200)
 		}
 	})
-	p.controls = make(map[int]*html.Node)
-	visible(p.doc, func(n *html.Node) {
+	if p.controls == nil {
+		p.controls = make(map[int]*html.Node)
+	}
+	visible(root, func(n *html.Node) {
 		if n.Type != html.ElementNode || len(s.Controls) >= 200 {
 			return
 		}
@@ -183,5 +245,5 @@ func (p *page) snapshot() Snapshot {
 		p.controls[c.Ref] = n
 		s.Controls = append(s.Controls, c)
 	})
-	return s
+	return s, nil
 }

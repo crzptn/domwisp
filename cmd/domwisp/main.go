@@ -9,7 +9,6 @@ import (
 	"github.com/crzptn/domwisp/cmd"
 )
 
-// Release builds set these with Go linker flags.
 var (
 	version = "dev"
 	commit  = "unknown"
@@ -25,7 +24,7 @@ func main() {
 	}
 }
 
-// Accept the original flag package's single-dash spellings at the binary boundary.
+// original flag package's single-dash spellings at the binary boundary.
 func compatibleArgs(args []string) []string {
 	args = append([]string{}, args...)
 	for i, arg := range args {

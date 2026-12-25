@@ -41,6 +41,8 @@ type Action struct {
 	URL      string `json:"url,omitempty"`
 	Ref      int    `json:"ref,omitempty"`
 	Selector string `json:"selector,omitempty"`
+	Offset   int    `json:"offset,omitempty"` // Snapshot start in Unicode code points.
+	Limit    int    `json:"limit,omitempty"`  // Snapshot length in code points. Zero uses the default.
 	Value    string `json:"value,omitempty"`
 	Key      string `json:"key,omitempty"`
 	MS       int    `json:"ms,omitempty"`
@@ -156,6 +158,7 @@ type turn struct {
 }
 
 // Snapshot reads the current page without triggering navigation.
+// Use [Session.Do] with Op "snapshot" to set Selector, Offset or Limit.
 func (s *Session) Snapshot(ctx context.Context) (Snapshot, error) {
 	return s.Do(ctx, Action{Op: "snapshot"})
 }
@@ -179,7 +182,10 @@ func (s *Session) Do(ctx context.Context, a Action) (Snapshot, error) {
 	if err != nil {
 		return Snapshot{}, err
 	}
-	return s.page.snapshot(), nil
+	if a.Op != "snapshot" {
+		a = Action{}
+	}
+	return s.page.snapshot(a)
 }
 
 func (t *turn) run(a Action) error {
