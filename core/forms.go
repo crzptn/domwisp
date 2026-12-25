@@ -68,22 +68,10 @@ func (p *page) submit(form, button *html.Node) error {
 		case "textarea":
 			value = textContent(n)
 		case "select":
-			var first *html.Node
-			selected := false
-			for option := range n.Descendants() {
-				if option.Data != "option" || disabled(option) {
-					continue
+			for _, option := range options(n) {
+				if option.Selected && !option.Disabled {
+					values.Add(name, option.Value)
 				}
-				if first == nil {
-					first = option
-				}
-				if has(option, "selected") {
-					values.Add(name, optionValue(option))
-					selected = true
-				}
-			}
-			if !selected && first != nil && !has(n, "multiple") {
-				values.Add(name, optionValue(first))
 			}
 			continue
 		default:
@@ -104,5 +92,57 @@ func optionValue(n *html.Node) string {
 	if has(n, "value") {
 		return attr(n, "value")
 	}
-	return textContent(n)
+	return strings.Join(strings.Fields(textContent(n)), " ")
+}
+
+func options(n *html.Node) []Option {
+	var out []Option
+	first, selected := -1, -1
+	for node := range n.Descendants() {
+		if node.Type != html.ElementNode || node.Data != "option" {
+			continue
+		}
+		label := attr(node, "label")
+		if label == "" {
+			label = visibleText(node, 200)
+		}
+		o := Option{Label: label, Value: optionValue(node), Disabled: disabled(node), Selected: has(node, "selected")}
+		if first < 0 && !o.Disabled {
+			first = len(out)
+		}
+		if o.Selected {
+			if selected >= 0 && !has(n, "multiple") {
+				out[selected].Selected = false
+			}
+			selected = len(out)
+		}
+		out = append(out, o)
+	}
+	if selected < 0 && first >= 0 && !has(n, "multiple") {
+		out[first].Selected = true
+	}
+	return out
+}
+
+func selectOption(n *html.Node, value string) error {
+	if n.Data != "select" {
+		return ErrTarget
+	}
+	var choice *html.Node
+	for node := range n.Descendants() {
+		if node.Type == html.ElementNode && node.Data == "option" && !disabled(node) && optionValue(node) == value {
+			choice = node
+			break
+		}
+	}
+	if choice == nil {
+		return ErrTarget
+	}
+	for node := range n.Descendants() {
+		if node.Data == "option" {
+			remove(node, "selected")
+		}
+	}
+	set(choice, "selected", "")
+	return nil
 }

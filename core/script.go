@@ -2,7 +2,7 @@ package core
 
 import (
 	"context"
-	_ "embed"
+	"embed"
 	"errors"
 	"net/url"
 	"slices"
@@ -14,11 +14,31 @@ import (
 	"golang.org/x/net/html"
 )
 
-//go:embed platform.js
-var platform string
+//go:embed platform/*.js
+var platform embed.FS
 
 // Goja programs are immutable and reusable across isolated runtimes.
-var bindingsProgram = goja.MustCompile("platform.js", platform, false)
+var bindingsProgram = compilePlatform()
+
+// Load dependencies in order inside one closure. Page scripts can only see
+// the browser globals we install, never the host bridge or action dispatcher.
+func compilePlatform() *goja.Program {
+	var src strings.Builder
+	src.WriteString("(function (host, root, url) {\n")
+	for _, file := range []string{
+		"events.js", "dom.js", "location.js", "storage.js",
+		"timers.js", "fetch.js", "keyboard.js", "window.js",
+	} {
+		code, err := platform.ReadFile("platform/" + file)
+		if err != nil {
+			panic(err)
+		}
+		src.Write(code)
+		src.WriteString("\n;\n")
+	}
+	src.WriteString("return dispatch\n})")
+	return goja.MustCompile("platform.js", src.String(), false)
+}
 
 type page struct {
 	s        *Session
@@ -73,7 +93,7 @@ func (p *page) warn(msg string) {
 	}
 }
 
-func (p *page) run(t *turn, a Action) error {
+func (p *page) withTurn(t *turn, run func() error) error {
 	p.turn, p.next, p.failure = t, nil, nil
 	defer func() { p.turn = nil }()
 	// Surface asynchronous script failures without exposing rejection data.
@@ -91,49 +111,63 @@ func (p *page) run(t *turn, a Action) error {
 			p.warn("unhandled promise rejection")
 		}
 	}()
-	// Interrupt is the one VM operation allowed from another goroutine.
-	// An interrupted document is discarded by Session.Do.
 	stop := context.AfterFunc(t.ctx, func() { p.vm.Interrupt("deadline") })
 	defer stop()
+	err := run()
+	if t.ctx.Err() != nil && t.session.page == p {
+		t.session.page = nil // Discard the interrupted runtime.
+		return t.ctx.Err()
+	}
+	if p.failure != nil {
+		return p.failure
+	}
+	return err
+}
+
+func (p *page) run(t *turn, a Action) error {
+	return p.withTurn(t, func() error { return p.act(a) })
+}
+
+func (p *page) act(a Action) error {
 	switch a.Op {
 	case "open":
 		if err := p.initialize(); err != nil {
 			return err
 		}
-	case "click", "fill":
-		n := p.controls[a.Ref]
-		if n == nil || disabled(n) {
+	case "select":
+		if err := selectOption(p.node(a.Ref), a.Value); err != nil {
+			return err
+		}
+	case "fill":
+		n := p.node(a.Ref)
+		if has(n, "readonly") || attr(n, "aria-readonly") == "true" {
 			return ErrTarget
 		}
-		if a.Op == "fill" {
-			if has(n, "readonly") || (n.Data != "textarea" && n.Data != "input") {
+		switch {
+		case n.Data == "input":
+			switch inputType(n) {
+			case "text", "email", "search", "url", "tel", "number", "password", "date", "time":
+				set(n, "value", a.Value)
+			default:
 				return ErrTarget
 			}
-			if n.Data == "input" {
-				switch inputType(n) {
-				case "text", "email", "search", "url", "tel", "number", "password", "date", "time":
-					set(n, "value", a.Value)
-				default:
-					return ErrTarget
-				}
-			} else {
-				replaceChildren(n, &html.Node{Type: html.TextNode, Data: a.Value})
-			}
+		case n.Data == "textarea" || editable(n):
+			replaceChildren(n, &html.Node{Type: html.TextNode, Data: a.Value})
+		default:
+			return ErrTarget
 		}
-	case "wait":
-		if a.MS < 0 || a.MS > 60000 {
-			return errors.New("wait must be 0 to 60000 ms")
+	case "press":
+		if !validKey(a.Key) {
+			return errors.New("invalid key or shortcut")
 		}
-	default:
-		return errors.New("unknown action")
 	}
 	if p.next == nil && p.failure == nil {
-		_, err := p.dispatch(goja.Undefined(), p.vm.ToValue(a.Op), p.vm.ToValue(a.Ref), p.vm.ToValue(a.MS))
+		_, err := p.dispatch(goja.Undefined(), p.vm.ToValue(a.Op), p.vm.ToValue(a.Ref), p.vm.ToValue(a.Key))
 		if err != nil {
 			return errors.New("JavaScript event failed")
 		}
 	}
-	return p.failure
+	return nil
 }
 
 func (p *page) initialize() error {
@@ -195,10 +229,7 @@ func (p *page) bindings() map[string]any {
 		"cookie":    func() string { return profile.documentCookie(p.url) },
 		"setCookie": func(raw string) { profile.setDocumentCookie(p.url, raw) },
 		"query": func(id int, selector string) []int {
-			if len(selector) > 2048 {
-				panic(p.vm.NewTypeError("selector too long"))
-			}
-			m, err := cascadia.Compile(selector)
+			m, err := compileSelector(selector)
 			if err != nil {
 				panic(p.vm.NewTypeError("invalid selector"))
 			}
@@ -216,8 +247,14 @@ func (p *page) bindings() map[string]any {
 			}
 			return 0
 		},
-		"parent": func(id int) int { return p.id(p.node(id).Parent) },
-		"tag":    func(id int) string { return p.node(id).Data },
+		"parent":   func(id int) int { return p.id(p.node(id).Parent) },
+		"tag":      func(id int) string { return p.node(id).Data },
+		"editable": func(id int) bool { return editable(p.node(id)) },
+		"tabOrder": p.tabOrder,
+		"disabled": func(id int) bool { return disabled(p.node(id)) },
+		"selectedIndex": func(id int) int {
+			return slices.IndexFunc(options(p.node(id)), func(o Option) bool { return o.Selected })
+		},
 		"create": func(tag string) int { return p.id(element(tag)) },
 		"children": func(id int) []int {
 			ids := []int{}
@@ -304,13 +341,14 @@ func (p *page) bindings() map[string]any {
 			}
 			return u.String()
 		},
-		"navigate": func(raw string) {
+		"navigate": func(raw string, replace bool) {
 			u, err := p.url.Parse(raw)
 			if err != nil {
 				p.failure = errors.New("invalid navigation URL")
 				return
 			}
 			p.next = get(u)
+			p.next.replace = replace
 		},
 		"form": func(id int) int { return p.id(closest(p.node(id), "form")) },
 		"submit": func(form, button int) {

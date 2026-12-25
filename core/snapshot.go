@@ -22,12 +22,21 @@ type Snapshot struct {
 
 // Control identifies an interactive element for the lifetime of its document.
 type Control struct {
-	Ref      int    `json:"ref"`
-	Kind     string `json:"kind"`
+	Ref      int      `json:"ref"`
+	Kind     string   `json:"kind"`
+	Label    string   `json:"label"`
+	Href     string   `json:"href,omitempty"`
+	Disabled bool     `json:"disabled,omitempty"`
+	Checked  bool     `json:"checked,omitempty"`
+	Options  []Option `json:"options,omitempty"`
+}
+
+// Option describes a dropdown choice. Use Value with [Session.Select].
+type Option struct {
 	Label    string `json:"label"`
-	Href     string `json:"href,omitempty"`
+	Value    string `json:"value"`
+	Selected bool   `json:"selected,omitempty"`
 	Disabled bool   `json:"disabled,omitempty"`
-	Checked  bool   `json:"checked,omitempty"`
 }
 
 // Find returns the only control matching a kind and label. Never guess which
@@ -68,7 +77,7 @@ func visible(n *html.Node, visit func(*html.Node)) {
 		return
 	}
 	visit(n)
-	if n.Type == html.ElementNode && n.Data == "textarea" {
+	if n.Type == html.ElementNode && (n.Data == "textarea" || editable(n)) {
 		return
 	}
 	for child := range n.ChildNodes() {
@@ -140,12 +149,18 @@ func (p *page) snapshot() Snapshot {
 			if c.Kind == "submit" && c.Label == "" {
 				c.Label = attr(n, "value")
 			}
+		case "select":
+			c.Options = options(n)
 		case "button", "textarea":
 		default:
-			if attr(n, "role") != "button" && !has(n, "onclick") {
+			switch {
+			case editable(n):
+				c.Kind = "contenteditable"
+			case attr(n, "role") == "button" || has(n, "onclick"):
+				c.Kind = "button"
+			default:
 				return
 			}
-			c.Kind = "button"
 		}
 		if c.Label == "" {
 			c.Label = labels[attr(n, "id")]
@@ -155,7 +170,7 @@ func (p *page) snapshot() Snapshot {
 				c.Label = visibleText(label, 200)
 			}
 		}
-		if c.Label == "" {
+		if c.Label == "" && n.Data != "select" {
 			c.Label = visibleText(n, 200)
 		}
 		for _, key := range []string{"placeholder", "title", "name", "id"} {

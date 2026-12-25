@@ -3,7 +3,7 @@ name: Release Domwisp
 on:
   push:
     tags:
-      - '**'
+      - 'v*'
 
 jobs:
   release:

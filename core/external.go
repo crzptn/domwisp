@@ -22,12 +22,13 @@ func checkLoopback(_, address string, _ syscall.RawConn) error {
 	return nil
 }
 
-func (s *Session) clientFor(u *url.URL, browse bool) (*http.Client, error) {
+func (t *turn) clientFor(u *url.URL, browse bool) (*http.Client, error) {
+	s := t.session
 	if u.User != nil || u.Opaque != "" || u.Hostname() == "" {
 		return nil, ErrOrigin
 	}
 	// Scripts, fetch, forms and scripted navigation stay within the page's origin.
-	if !browse && (s.page == nil || !sameOrigin(u, s.page.url)) {
+	if !browse && (t.page == nil || !sameOrigin(u, t.page.url)) {
 		return nil, ErrOrigin
 	}
 	if sameOrigin(u, s.origin) {

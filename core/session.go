@@ -35,13 +35,16 @@ type Config struct {
 	Key           []byte // 32 random bytes when Profile is set
 }
 
-// Action is a single browser operation, also used by the JSON Lines worker.
+// Action is one browser operation. Target a control by Ref or Selector.
 type Action struct {
-	Op    string `json:"op"`
-	URL   string `json:"url,omitempty"`
-	Ref   int    `json:"ref,omitempty"`
-	Value string `json:"value,omitempty"`
-	MS    int    `json:"ms,omitempty"`
+	Op       string `json:"op"`
+	URL      string `json:"url,omitempty"`
+	Ref      int    `json:"ref,omitempty"`
+	Selector string `json:"selector,omitempty"`
+	Value    string `json:"value,omitempty"`
+	Key      string `json:"key,omitempty"`
+	MS       int    `json:"ms,omitempty"`
+	Timeout  int    `json:"timeout,omitempty"` // Virtual milliseconds for waitFor.
 }
 
 // Session owns a single tab. Call Do serially.
@@ -53,6 +56,7 @@ type Session struct {
 	visits    map[string]*profile
 	profile   *profile
 	page      *page
+	history   history
 	nextRef   int
 	closed    bool
 }
@@ -114,6 +118,7 @@ func (s *Session) Close() {
 		s.visits = nil
 	}
 	s.page = nil
+	s.history = history{}
 	s.profile = nil
 	s.client.Jar = nil
 	s.closed = true
@@ -146,6 +151,7 @@ func (s *Session) Wait(ctx context.Context, d time.Duration) (Snapshot, error) {
 type turn struct {
 	ctx      context.Context
 	session  *Session
+	page     *page // document whose scripts and subrequests are running
 	requests int
 }
 
@@ -162,10 +168,9 @@ func (s *Session) Do(ctx context.Context, a Action) (Snapshot, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	t := &turn{ctx: ctx, session: s}
+	t := &turn{ctx: ctx, session: s, page: s.page}
 	err := t.run(a)
 	if ctx.Err() != nil {
-		s.page = nil
 		err = ctx.Err()
 	}
 	if saveErr := s.profile.save(); saveErr != nil {
@@ -180,7 +185,9 @@ func (s *Session) Do(ctx context.Context, a Action) (Snapshot, error) {
 func (t *turn) run(a Action) error {
 	s := t.session
 	var next *request
-	if a.Op == "open" {
+	index := -1
+	switch a.Op {
+	case "open":
 		if a.URL == "" {
 			return errors.New("missing URL")
 		}
@@ -194,30 +201,57 @@ func (t *turn) run(a Action) error {
 		}
 		next = get(u)
 		next.browse = true
-	} else {
+	case "back", "forward", "reload":
+		var err error
+		index, err = s.history.target(a.Op)
+		if err != nil {
+			return err
+		}
+		next = get(s.history.urls[index])
+		next.browse = true
+	case "wait", "waitFor":
+		return t.wait(a)
+	case "snapshot", "click", "fill", "press", "select":
 		if s.page == nil {
 			return errors.New("open a page first")
 		}
 		if a.Op == "snapshot" {
 			return nil
 		}
+		n, err := s.page.target(a)
+		if err != nil {
+			return err
+		}
+		a.Ref = s.page.id(n)
 		// Authorize only the anchor destination visible before any event handlers ran.
 		var clicked *url.URL
-		if n := s.page.controls[a.Ref]; a.Op == "click" && n != nil && n.Data == "a" && has(n, "href") {
+		if a.Op == "click" && n.Data == "a" && has(n, "href") {
 			clicked, _ = s.page.url.Parse(attr(n, "href"))
 		}
 		if err := s.page.run(t, a); err != nil {
 			return err
 		}
 		next = s.page.next
-		if clicked != nil && next != nil && next.method == "GET" && *clicked == *next.target {
+		if next == nil {
+			return nil
+		}
+		if next.replace {
+			index = s.history.current
+		}
+		if clicked != nil && next.method == "GET" && *clicked == *next.target {
 			next.browse = true
 		}
+	default:
+		return errors.New("unknown action")
 	}
-	for i := 0; next != nil; i++ {
-		if i >= maxNavigations {
-			return errors.New("too many navigations")
-		}
+	return t.navigate(next, index)
+}
+
+// Commit only the final document. A blocked redirect or failed load leaves
+// the previous page and both directions of its history intact.
+func (t *turn) navigate(next *request, index int) error {
+	s := t.session
+	for range maxNavigations {
 		resp, err := t.load(next)
 		if err != nil {
 			return err
@@ -235,11 +269,19 @@ func (t *turn) run(a Action) error {
 			return errors.New("invalid HTML")
 		}
 		p := newPage(s, doc, resp)
-		s.page = p
+		t.page = p
 		if err := p.run(t, Action{Op: "open"}); err != nil {
 			return err
 		}
+		if err := t.ctx.Err(); err != nil {
+			return err
+		}
+		if p.next == nil {
+			s.history.commit(index, resp)
+			s.page = p
+			return nil
+		}
 		next = p.next
 	}
-	return nil
+	return errors.New("too many navigations")
 }

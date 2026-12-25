@@ -10,7 +10,8 @@ import (
 )
 
 type request struct {
-	browse                    bool // an explicit open or click on an anchor
+	browse                    bool // explicit navigation by the caller
+	replace                   bool // location.replace
 	target                    *url.URL
 	method, body, contentType string
 	authorization, csrf       string
@@ -20,13 +21,14 @@ func get(u *url.URL) *request { return &request{target: u, method: "GET"} }
 
 type response struct {
 	url             *url.URL
+	method          string
 	status          int
 	mediaType, body string
 }
 
 func (t *turn) load(r *request) (*response, error) {
 	s := t.session
-	client, err := s.clientFor(r.target, r.browse)
+	client, err := t.clientFor(r.target, r.browse)
 	if err != nil {
 		return nil, err
 	}
@@ -92,5 +94,8 @@ func (t *turn) load(r *request) (*response, error) {
 		return nil, errors.New("response exceeds 2 MiB")
 	}
 	kind, _, _ := mime.ParseMediaType(res.Header.Get("Content-Type"))
-	return &response{res.Request.URL, res.StatusCode, kind, string(data)}, nil
+	return &response{
+		url: res.Request.URL, method: res.Request.Method,
+		status: res.StatusCode, mediaType: kind, body: string(data),
+	}, nil
 }

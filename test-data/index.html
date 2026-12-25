@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Domwisp playground</title>
+  <style>
+    body { max-width: 38rem; margin: 2rem auto; padding: 0 1rem; font: 1rem/1.5 system-ui }
+    label, #message-label { display: block; margin-top: .75rem }
+    input, select, button { font: inherit; padding: .25rem }
+    #message { min-height: 4rem; padding: .5rem; border: 1px solid #888; white-space: pre-wrap }
+    #preview { white-space: pre-wrap }
+  </style>
+</head>
+<body>
+  <h1>Domwisp playground</h1>
+  <form id="composer">
+    <label for="name">Name</label>
+    <input id="name" type="text" autocomplete="off">
+
+    <label for="country">Country</label>
+    <select id="country">
+      <option value="CA">Canada</option>
+      <option value="US">United States</option>
+      <option value="JP">Japan</option>
+    </select>
+
+    <label for="topic">Topic</label>
+    <select id="topic">
+      <option value="general">General</option>
+      <option value="support">Support</option>
+      <option value="archive" disabled>Archive</option>
+    </select>
+    <label><input id="notify" type="checkbox"> Notify me</label>
+
+    <span id="message-label">Message</span>
+    <div id="message" role="textbox" aria-label="Message" aria-multiline="true" contenteditable="true"></div>
+    <p>In the editor, press Ctrl+Enter to preview or Escape to clear the message.</p>
+    <button id="show" type="submit">Preview</button>
+    <p id="preview" role="status"></p>
+  </form>
+
+  <h2>Delayed content</h2>
+  <button id="load">Load after 500 ms</button>
+  <div id="result" role="status"></div>
+
+  <h2>Login</h2>
+  <p>Use admin for both username and password.</p>
+  <a id="cookies" href="/login-with-cookies">Cookie login</a> ·
+  <a id="storage" href="/login-with-to-local-storage">localStorage login</a>
+
+  <script>
+    const byId = id => document.getElementById(id)
+    const editor = byId('message')
+    const preview = byId('preview')
+
+    byId('composer').onsubmit = event => {
+      event.preventDefault()
+      const author = byId('name').value || 'Anonymous'
+      const notify = byId('notify').checked ? 'on' : 'off'
+      preview.textContent = author + ' (' + byId('country').value + ') · ' +
+        byId('topic').value + ' · Notifications ' + notify + '\n' + editor.innerText
+    }
+    editor.onkeydown = event => {
+      if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
+        event.preventDefault()
+        byId('composer').requestSubmit()
+      } else if (event.key === 'Escape') {
+        editor.textContent = ''
+        preview.textContent = 'Message cleared'
+      }
+    }
+
+    byId('load').onclick = () => {
+      byId('load').disabled = true
+      byId('result').textContent = 'Loading…'
+      setTimeout(() => {
+        byId('result').innerHTML = '<p id="ready">Content ready</p>'
+        byId('load').disabled = false
+      }, 500)
+    }
+  </script>
+</body>
+</html>

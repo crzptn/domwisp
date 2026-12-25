@@ -12,12 +12,18 @@ type (
 	Action   = core.Action
 	Snapshot = core.Snapshot
 	Control  = core.Control
+	Option   = core.Option
 )
 
 var (
-	ErrOrigin = core.ErrOrigin
-	ErrPost   = core.ErrPost
-	ErrTarget = core.ErrTarget
+	ErrOrigin      = core.ErrOrigin
+	ErrPost        = core.ErrPost
+	ErrTarget      = core.ErrTarget
+	ErrNoHistory   = core.ErrNoHistory
+	ErrPostReplay  = core.ErrPostReplay
+	ErrSelector    = core.ErrSelector
+	ErrAmbiguous   = core.ErrAmbiguous
+	ErrWaitTimeout = core.ErrWaitTimeout
 )
 
 // New creates a browser session for the configured origin.

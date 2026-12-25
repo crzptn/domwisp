@@ -2,6 +2,7 @@ package core
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 
 	"golang.org/x/net/html"
@@ -90,9 +91,56 @@ func disabled(n *html.Node) bool {
 		return true
 	}
 	for a := range n.Ancestors() {
-		if a.Data == "fieldset" && has(a, "disabled") {
+		if (a.Data == "fieldset" || a.Data == "optgroup") && has(a, "disabled") {
 			return true
 		}
 	}
 	return false
+}
+
+func editable(n *html.Node) bool {
+	if !has(n, "contenteditable") {
+		return false
+	}
+	switch strings.ToLower(attr(n, "contenteditable")) {
+	case "", "true", "plaintext-only":
+		return true
+	}
+	return false
+}
+
+func (p *page) tabOrder() []int {
+	var refs []int
+	index := make(map[int]int)
+	visible(p.doc, func(n *html.Node) {
+		if n.Type != html.ElementNode || disabled(n) {
+			return
+		}
+		order, err := strconv.Atoi(attr(n, "tabindex"))
+		if err != nil {
+			switch n.Data {
+			case "input", "button", "select", "textarea":
+			default:
+				if !editable(n) && !(n.Data == "a" && has(n, "href")) {
+					return
+				}
+			}
+			order = 0
+		}
+		if order >= 0 {
+			id := p.id(n)
+			index[id] = order
+			refs = append(refs, id)
+		}
+	})
+	slices.SortStableFunc(refs, func(a, b int) int {
+		if index[a] == 0 && index[b] != 0 {
+			return 1
+		}
+		if index[a] != 0 && index[b] == 0 {
+			return -1
+		}
+		return index[a] - index[b]
+	})
+	return refs
 }

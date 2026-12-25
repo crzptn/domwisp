@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -110,6 +111,10 @@ func TestLoginAndResume(t *testing.T) {
 	if _, err := s.Do(t.Context(), Action{Op: "click", Ref: controls[2].Ref}); !errors.Is(err, ErrTarget) {
 		t.Fatal("stale control accepted")
 	}
+	// The login POST redirected to a GET. Only the account page is reloadable.
+	if p, err := s.Reload(t.Context()); err != nil || p.URL != page.URL || p.Status != 200 {
+		t.Fatalf("reload after login redirect: %+v %v", p, err)
+	}
 	s.Close()
 	info, err := os.Stat(cfg.Profile)
 	if err != nil || info.Mode().Perm()&0077 != 0 {
@@ -141,6 +146,77 @@ func TestLoginAndResume(t *testing.T) {
 	}
 }
 
+func TestNavigationHistory(t *testing.T) {
+	var visits atomic.Int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/a":
+			if r.URL.Query().Get("id") != "123" {
+				t.Error("history lost the query")
+			}
+			fmt.Fprintf(w, `<html><title>A%d</title><a href="/b">Next</a></html>`, visits.Add(1))
+		case "/blocked":
+			io.WriteString(w, `<html><script>location.href = "https://blocked.example/"</script></html>`)
+		default:
+			io.WriteString(w, r.URL.Path)
+		}
+	}))
+	defer ts.Close()
+	ctx := t.Context()
+	s := start(t, Config{Origin: ts.URL})
+	first := do(t, s, Action{Op: "open", URL: "/a?id=123"})
+	do(t, s, Action{Op: "click", Ref: first.Controls[0].Ref})
+	if p, err := s.Back(ctx); err != nil || p.Title != "A2" || p.URL != ts.URL+"/a" {
+		t.Fatalf("back: %+v %v", p, err)
+	}
+	if p, err := s.Reload(ctx); err != nil || p.Title != "A3" {
+		t.Fatalf("reload: %+v %v", p, err)
+	}
+	if _, err := s.Open(ctx, "/blocked"); !errors.Is(err, ErrOrigin) {
+		t.Fatalf("blocked redirect: %v", err)
+	}
+	if p := do(t, s, Action{Op: "snapshot"}); p.Title != "A3" {
+		t.Fatalf("failed navigation replaced current page: %+v", p)
+	}
+	if p, err := s.Forward(ctx); err != nil || p.Text != "/b" {
+		t.Fatalf("lost forward history: %+v %v", p, err)
+	}
+	do(t, s, Action{Op: "back"})
+	if _, err := s.Back(ctx); !errors.Is(err, ErrNoHistory) {
+		t.Fatalf("reload added a history entry: %v", err)
+	}
+	do(t, s, Action{Op: "open", URL: "/c"})
+	if _, err := s.Forward(ctx); !errors.Is(err, ErrNoHistory) {
+		t.Fatalf("new navigation kept the old branch: %v", err)
+	}
+}
+
+func TestHistorySkipsPostResponses(t *testing.T) {
+	var submissions atomic.Int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/submit" {
+			submissions.Add(1)
+			io.WriteString(w, "sent")
+			return
+		}
+		io.WriteString(w, `<html><form method="post" action="/submit"><button>Send</button></form></html>`)
+	}))
+	defer ts.Close()
+	s := start(t, Config{Origin: ts.URL, AllowPost: true})
+	form := do(t, s, Action{Op: "open", URL: "/form"})
+	do(t, s, Action{Op: "click", Ref: form.Controls[0].Ref})
+	if _, err := s.Reload(t.Context()); !errors.Is(err, ErrPostReplay) {
+		t.Fatalf("reload after POST: %v", err)
+	}
+	do(t, s, Action{Op: "open", URL: "/inbox"})
+	if p := do(t, s, Action{Op: "back"}); p.URL != form.URL {
+		t.Fatalf("back after POST: %+v", p)
+	}
+	if p := do(t, s, Action{Op: "forward"}); p.URL != ts.URL+"/inbox" || submissions.Load() != 1 {
+		t.Fatalf("forward after POST: %+v, submission requests: %d", p, submissions.Load())
+	}
+}
+
 func TestScriptActions(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -168,11 +244,148 @@ func TestScriptActions(t *testing.T) {
 	}
 	next := p.Controls[1]
 	p = do(t, s, Action{Op: "wait", MS: 25})
-	if len(p.Controls) != 1 || p.Controls[0] != next {
+	if len(p.Controls) != 1 || !reflect.DeepEqual(p.Controls[0], next) {
 		t.Fatalf("after timer: %+v", p)
 	}
 	if do(t, s, Action{Op: "click", Ref: next.Ref}).URL != ts.URL+"/next" {
 		t.Fatal("could not follow the inserted link")
+	}
+}
+
+func TestWaitForDynamicElement(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `<html><body><script>
+			setTimeout(() => Promise.resolve().then(() => {
+				document.body.insertAdjacentHTML('beforeend', '<p id="ready">Ready</p>')
+			}), 100)
+			setTimeout(() => document.getElementById('ready').remove(), 101)
+		</script></body></html>`)
+	}))
+	defer ts.Close()
+	s := start(t, Config{Origin: ts.URL})
+	ctx := t.Context()
+	do(t, s, Action{Op: "open", URL: "/"})
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := s.WaitFor(canceled, "#ready", time.Second); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled wait: %v", err)
+	}
+	if _, err := s.WaitFor(ctx, "#ready", 99*time.Millisecond); !errors.Is(err, ErrWaitTimeout) {
+		t.Fatalf("early wait: %v", err)
+	}
+	p, err := s.WaitFor(ctx, "body > #ready", time.Second)
+	if err != nil || p.Text != "Ready" {
+		t.Fatalf("missed transient element: %+v %v", p, err)
+	}
+	if p := do(t, s, Action{Op: "wait", MS: 1}); p.Text != "" || len(p.Warnings) != 0 {
+		t.Fatalf("timer after match: %+v", p)
+	}
+}
+
+func TestSelectorTargetsLiveDocument(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `<html><div hidden><button id="hidden">Hidden</button></div>
+			<button id="disabled" disabled>Disabled</button>
+			<div id="custom">More</div><script>
+			document.querySelector('#custom').addEventListener('click', () => document.title = 'Opened')
+			</script></html>`)
+	}))
+	defer ts.Close()
+	s := start(t, Config{Origin: ts.URL})
+	do(t, s, Action{Op: "open", URL: "/"})
+	for selector, want := range map[string]error{
+		"#hidden": ErrTarget, "#disabled": ErrTarget, "#missing": ErrTarget,
+		"[": ErrSelector, "button": ErrAmbiguous,
+	} {
+		if _, err := s.ClickSelector(t.Context(), selector); !errors.Is(err, want) {
+			t.Fatalf("click %q: %v", selector, err)
+		}
+	}
+	if p, err := s.ClickSelector(t.Context(), "#custom"); err != nil || p.Title != "Opened" {
+		t.Fatalf("listener outside snapshot controls: %+v %v", p, err)
+	}
+}
+
+func TestEditableShortcut(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `<html><div id="draft" aria-label="Reply"></div>
+			<div id="locked" contenteditable="false"></div>
+			<script>
+			const draft = document.getElementById("draft")
+			draft.contentEditable = "true"
+			draft.oninput = () => document.title = "Editing"
+			document.addEventListener('keydown', e => {
+				if (e.target === draft && e.ctrlKey && e.key === "Enter") {
+					e.preventDefault()
+					document.title = draft.children.length ? "Parsed HTML" : draft.textContent
+				}
+			})
+			</script></html>`)
+	}))
+	defer ts.Close()
+	s := start(t, Config{Origin: ts.URL})
+	ctx := t.Context()
+	do(t, s, Action{Op: "open", URL: "/"})
+	if _, err := s.FillSelector(ctx, "#locked", "x"); !errors.Is(err, ErrTarget) {
+		t.Fatalf("read-only edit: %v", err)
+	}
+	const message = "<b>private</b>"
+	p, err := s.FillSelector(ctx, "#draft", message)
+	if err != nil || p.Title != "Editing" || strings.Contains(p.Text, "private") {
+		t.Fatalf("editor: %+v %v", p, err)
+	}
+	p, err = s.Press(ctx, "Control+Enter")
+	if err != nil || p.Title != message {
+		t.Fatalf("shortcut: %+v %v", p, err)
+	}
+}
+
+func TestKeyboardFormSubmission(t *testing.T) {
+	var submits atomic.Int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/send" {
+			submits.Add(1)
+			fmt.Fprintf(w, "%s/%s", r.FormValue("country"), r.FormValue("action"))
+			return
+		}
+		io.WriteString(w, `<html><form action="/send">
+			<select name="country"><option value="CA">Canada</option>
+				<optgroup disabled><option value="FR">France</option></optgroup>
+				<option value="US">United States</option></select>
+			<input disabled><input id="user"><button name="action" value="save">Save</button>
+			</form><script>
+			const country = document.querySelector('select')
+			country.oninput = () => document.title = country.value
+			country.onchange = () => document.title += ' changed'
+			document.getElementById('user').onkeydown = e => {
+				if (e.key === 'Enter' && !e.target.value) {
+					e.preventDefault()
+					document.title = 'Missing name'
+				}
+			}
+			</script></html>`)
+	}))
+	defer ts.Close()
+	s := start(t, Config{Origin: ts.URL})
+	ctx := t.Context()
+	p := do(t, s, Action{Op: "open", URL: "/"})
+	if len(p.Controls) == 0 || len(p.Controls[0].Options) != 3 || !p.Controls[0].Options[1].Disabled {
+		t.Fatalf("dropdown: %+v", p)
+	}
+	p, err := s.Select(ctx, p.Controls[0].Ref, "US")
+	if err != nil || p.Title != "US changed" || !p.Controls[0].Options[2].Selected {
+		t.Fatalf("selection: %+v %v", p, err)
+	}
+	if _, err := s.SelectOption(ctx, "select", "FR"); !errors.Is(err, ErrTarget) {
+		t.Fatalf("disabled choice: %v", err)
+	}
+	do(t, s, Action{Op: "press", Key: "Tab"})
+	if p := do(t, s, Action{Op: "press", Key: "Enter"}); p.Title != "Missing name" || submits.Load() != 0 {
+		t.Fatalf("canceled Enter: %+v", p)
+	}
+	do(t, s, Action{Op: "press", Key: "A"})
+	if p := do(t, s, Action{Op: "press", Key: "Enter"}); p.Text != "US/save" || submits.Load() != 1 {
+		t.Fatalf("submit: %+v (%d requests)", p, submits.Load())
 	}
 }
 

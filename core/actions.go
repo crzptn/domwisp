@@ -1,0 +1,183 @@
+package core
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"time"
+
+	"github.com/andybalholm/cascadia"
+	"github.com/dop251/goja"
+	"golang.org/x/net/html"
+)
+
+// Errors returned by selector actions and [Session.WaitFor].
+var (
+	ErrSelector    = errors.New("invalid CSS selector")
+	ErrAmbiguous   = errors.New("selector matches multiple elements")
+	ErrWaitTimeout = errors.New("timed out waiting for element")
+)
+
+// ClickSelector clicks the matching element. It returns [ErrAmbiguous]
+// if the selector matches more than one element.
+func (s *Session) ClickSelector(ctx context.Context, selector string) (Snapshot, error) {
+	return s.Do(ctx, Action{Op: "click", Selector: selector})
+}
+
+// FillSelector fills a single editable control matching the CSS selector.
+func (s *Session) FillSelector(ctx context.Context, selector, value string) (Snapshot, error) {
+	return s.Do(ctx, Action{Op: "fill", Selector: selector, Value: value})
+}
+
+// Select chooses an enabled option by its value.
+func (s *Session) Select(ctx context.Context, ref int, value string) (Snapshot, error) {
+	return s.Do(ctx, Action{Op: "select", Ref: ref, Value: value})
+}
+
+// SelectOption chooses a value in the dropdown matching selector.
+func (s *Session) SelectOption(ctx context.Context, selector, value string) (Snapshot, error) {
+	return s.Do(ctx, Action{Op: "select", Selector: selector, Value: value})
+}
+
+// Press sends a key or shortcut such as "Shift+Tab" to the focused element.
+func (s *Session) Press(ctx context.Context, key string) (Snapshot, error) {
+	return s.Do(ctx, Action{Op: "press", Key: key})
+}
+
+// WaitFor advances virtual time until an element matches selector or
+// returns [ErrWaitTimeout]. The timeout cannot exceed one minute.
+// A zero timeout checks the current document without running timers.
+func (s *Session) WaitFor(ctx context.Context, selector string, timeout time.Duration) (Snapshot, error) {
+	if timeout < 0 || timeout > time.Minute {
+		return Snapshot{}, errors.New("wait outside supported range")
+	}
+	return s.Do(ctx, Action{Op: "waitFor", Selector: selector, Timeout: int(timeout.Milliseconds())})
+}
+
+func validKey(key string) bool {
+	if key == "" || len(key) > 80 {
+		return false
+	}
+	for key != "+" {
+		mod, rest, ok := strings.Cut(key, "+")
+		if !ok {
+			break
+		}
+		switch mod {
+		case "Alt", "Control", "Ctrl", "Meta", "Shift":
+			key = rest
+		default:
+			return false
+		}
+	}
+	return key != ""
+}
+
+func compileSelector(selector string) (cascadia.Selector, error) {
+	if len(selector) > 2048 || strings.TrimSpace(selector) == "" {
+		return nil, ErrSelector
+	}
+	m, err := cascadia.Compile(selector)
+	if err != nil {
+		return nil, ErrSelector
+	}
+	return m, nil
+}
+
+func (p *page) target(a Action) (*html.Node, error) {
+	if a.Op == "press" && a.Ref == 0 && a.Selector == "" {
+		return nil, nil
+	}
+	n := p.controls[a.Ref]
+	if a.Selector != "" {
+		if a.Ref != 0 {
+			return nil, errors.New("use either ref or selector")
+		}
+		match, err := compileSelector(a.Selector)
+		if err != nil {
+			return nil, err
+		}
+		for node := range p.doc.Descendants() {
+			if node.Type == html.ElementNode && match(node) {
+				if n != nil {
+					return nil, ErrAmbiguous
+				}
+				n = node
+			}
+		}
+	}
+	if n == nil || disabled(n) {
+		return nil, ErrTarget
+	}
+	for node := n; node != nil; node = node.Parent {
+		if node == p.doc {
+			return n, nil
+		}
+		if hidden(node) {
+			break
+		}
+	}
+	return nil, ErrTarget
+}
+
+func (t *turn) wait(a Action) error {
+	if t.page == nil {
+		return errors.New("open a page first")
+	}
+	ms := a.MS
+	var match cascadia.Selector
+	if a.Op == "waitFor" {
+		if a.Ref != 0 {
+			return errors.New("waitFor requires a selector only")
+		}
+		var err error
+		match, err = compileSelector(a.Selector)
+		if err != nil {
+			return err
+		}
+		ms = a.Timeout
+	}
+	if ms < 0 || ms > 60000 {
+		return errors.New("wait must be 0 to 60000 ms")
+	}
+	remaining := float64(ms)
+	for steps := 0; ; steps++ {
+		if err := t.ctx.Err(); err != nil {
+			return err
+		}
+		p := t.page
+		if match != nil && cascadia.Query(p.doc, match) != nil {
+			return nil
+		}
+		if remaining < 0 || (match != nil && ms == 0) {
+			if match == nil {
+				return nil
+			}
+			return ErrWaitTimeout
+		}
+		if steps >= 1000 {
+			return errors.New("timer limit reached")
+		}
+		// Returning to Go between timers lets Goja drain promise callbacks.
+		err := p.withTurn(t, func() error {
+			v, err := p.dispatch(goja.Undefined(), p.vm.ToValue("wait"), goja.Undefined(), p.vm.ToValue(remaining))
+			if err != nil {
+				return errors.New("JavaScript timer failed")
+			}
+			remaining = v.ToFloat()
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+		if p.next != nil {
+			index := -1
+			if p.next.replace {
+				index = t.session.history.current
+			}
+			if err := t.navigate(p.next, index); err != nil {
+				return err
+			}
+		}
+	}
+}

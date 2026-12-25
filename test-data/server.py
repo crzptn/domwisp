@@ -1,11 +1,13 @@
-"""Local login fixtures for domwisp. Run with python3 test-data/server.py."""
+"""Local browser fixtures for Domwisp. Run with python3 test-data/server.py."""
 
 import json
 import secrets
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+INDEX = Path(__file__).with_name("index.html")
 COOKIES = "/login-with-cookies"
 STORAGE = "/login-with-to-local-storage"
 TITLES = {COOKIES: "Cookie login", STORAGE: "localStorage login"}
@@ -46,6 +48,9 @@ class LoginHandler(BaseHTTPRequestHandler):
   input, button {{display: block; font: inherit; padding: .5rem; margin: .4rem 0 1rem}}
 </style>
 <h1>{title}</h1><main>{content}</main></html>""".encode()
+        self.send_html(body, status)
+
+    def send_html(self, body, status=200):
         self.send_response(status)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
@@ -58,7 +63,9 @@ class LoginHandler(BaseHTTPRequestHandler):
         return urlsplit(self.path).path
 
     def do_GET(self):
-        if self.route == COOKIES:
+        if self.route == "/":
+            self.send_html(INDEX.read_bytes())
+        elif self.route == COOKIES:
             cookies = SimpleCookie(self.headers.get("Cookie", ""))
             sid = cookies.get("domwisp_sid")
             self.page(LOGGED_IN if sid and sid.value == COOKIE_TOKEN else LOGIN)

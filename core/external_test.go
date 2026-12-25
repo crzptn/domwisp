@@ -71,17 +71,27 @@ func TestExternalBrowsing(t *testing.T) {
 	if err != nil || len(page.Controls) != 3 {
 		t.Fatalf("%+v %v", page, err)
 	}
-	for _, index := range []int{1, 2} {
-		if _, err := s.Click(ctx, page.Controls[index].Ref); !errors.Is(err, ErrOrigin) {
-			t.Fatalf("expected blocked navigation: %v", err)
-		}
+	if _, err := s.ClickSelector(ctx, "a[onclick]"); !errors.Is(err, ErrOrigin) {
+		t.Fatalf("modified destination allowed: %v", err)
 	}
-	page, err = s.Click(ctx, page.Controls[0].Ref)
+	if _, err := s.Click(ctx, page.Controls[2].Ref); !errors.Is(err, ErrOrigin) {
+		t.Fatalf("cross-origin form allowed: %v", err)
+	}
+	if _, err := s.ClickSelector(ctx, "a"); !errors.Is(err, ErrAmbiguous) {
+		t.Fatalf("ambiguous link: %v", err)
+	}
+	page, err = s.ClickSelector(ctx, "a:first-of-type")
 	if err != nil || page.URL != "https://www.app.example/help" || page.Title != "||" || len(page.Warnings) != 1 {
 		t.Fatalf("external page: %+v %v", page, err)
 	}
 	if _, err := s.Click(ctx, page.Controls[0].Ref); !errors.Is(err, ErrPost) {
 		t.Fatalf("external POST: %v", err)
+	}
+	if p, err := s.Back(ctx); err != nil || p.URL != "https://app.example/" {
+		t.Fatalf("back to primary origin: %+v %v", p, err)
+	}
+	if p, err := s.Forward(ctx); err != nil || p.Title != "external|external|visitor=second" {
+		t.Fatalf("forward to external origin: %+v %v", p, err)
 	}
 	page, err = s.Open(ctx, "/help")
 	if err != nil || page.Title != "external|external|visitor=second" {

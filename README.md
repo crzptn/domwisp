@@ -48,15 +48,29 @@ domwisp worker --origin https://example.com
 ```
 
 Send one JSON command per line. Each action returns page text and controls.
-Use the `ref` from the latest snapshot.
+Target a control by its latest `ref` or a CSS `selector` matching one element.
+See the [worker guide](docs/doc.md) for command fields and a local playground.
 
 | Command | Action |
 | --- | --- |
 | `{"op":"open","url":"/"}` | Load a page |
+| `{"op":"back"}` | Go to the previous page |
+| `{"op":"forward"}` | Go to the next page after going back |
+| `{"op":"reload"}` | Refresh the current page |
 | `{"op":"snapshot"}` | Read the current page |
-| `{"op":"fill","ref":2,"value":"hello"}` | Fill a field |
-| `{"op":"click","ref":3}` | Click a link or button |
+| `{"op":"fill","ref":2,"value":"hello"}` | Fill a field or contenteditable region |
+| `{"op":"click","selector":"button.save"}` | Click an element |
+| `{"op":"press","key":"Control+Enter"}` | Send a key or shortcut to the focused element |
+| `{"op":"select","selector":"#country","value":"US"}` | Choose a dropdown option by value |
 | `{"op":"wait","ms":250}` | Advance JavaScript timers |
+| `{"op":"waitFor","selector":"#inbox","timeout":5000}` | Advance timers until an element matches |
+
+`waitFor` checks the DOM using virtual milliseconds. A zero or omitted
+`timeout` checks immediately. Network requests still take real time.
+
+History keeps up to 100 entries per session. Back and forward fetch pages
+again and skip direct POST responses. Reload refuses to resubmit a POST.
+Opening a new page after going back clears forward history.
 
 Use `--allow-external` to follow public HTTPS links and `--allow-post` to
 allow POST requests on the starting origin, including requests from scripts.
@@ -100,6 +114,7 @@ func main() {
 }
 ```
 
-[Go API reference](https://pkg.go.dev/github.com/crzptn/domwisp)
+Use `session.Back(ctx)`, `session.Forward(ctx)`, or `session.Reload(ctx)`
+to navigate in the same session. [Go API reference](https://pkg.go.dev/github.com/crzptn/domwisp)
 
 [MIT licence](LICENCE)
