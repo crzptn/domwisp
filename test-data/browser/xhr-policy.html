@@ -1,0 +1,18 @@
+<!doctype html>
+<p></p>
+<script>
+  const log = []
+  function send(method, url) {
+    const req = new XMLHttpRequest()
+    req.open(method, url)
+    req.onload = () => log.push('loaded')
+    req.onabort = () => log.push('aborted')
+    req.onerror = () => log.push(method + ' ' + req.status)
+    req.onloadend = () => { document.querySelector('p').textContent = log.join('|') }
+    req.send()
+    return req
+  }
+  send('GET', '/cancel').abort()
+  send('GET', '{{other}}')
+  send('POST', '/blocked')
+</script>

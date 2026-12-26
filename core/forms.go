@@ -12,10 +12,13 @@ func (p *page) submit(form, button *html.Node) error {
 	if form == nil || form.Data != "form" {
 		return errors.New("missing form")
 	}
-	action, method := attr(form, "action"), attr(form, "method")
+	action, method, enc := attr(form, "action"), attr(form, "method"), attr(form, "enctype")
 	if button != nil {
 		if has(button, "formaction") {
 			action = attr(button, "formaction")
+		}
+		if has(button, "formenctype") {
+			enc = attr(button, "formenctype")
 		}
 		if has(button, "formmethod") {
 			method = attr(button, "formmethod")
@@ -32,10 +35,49 @@ func (p *page) submit(form, button *html.Node) error {
 	if method != "GET" && method != "POST" {
 		return errors.New("unsupported form method")
 	}
-	if enc := attr(form, "enctype"); enc != "" && !strings.EqualFold(enc, "application/x-www-form-urlencoded") {
+	fields, err := p.formFields(form, button, method)
+	if err != nil {
+		return err
+	}
+	if method == "POST" && strings.EqualFold(enc, "multipart/form-data") {
+		body, contentType, err := multipartBody(fields, p.s.uploads.maxSize)
+		if err != nil {
+			return err
+		}
+		p.next = &request{target: u, method: method, body: body, contentType: contentType, multipart: true}
+		return nil
+	}
+	if method == "POST" && enc != "" && !strings.EqualFold(enc, "application/x-www-form-urlencoded") {
 		return errors.New("unsupported form encoding")
 	}
 	values := url.Values{}
+	for _, field := range fields {
+		if field.File {
+			values.Add(field.Name, field.Filename)
+		} else {
+			values.Add(field.Name, field.Value)
+		}
+	}
+	if method == "POST" {
+		p.next = &request{target: u, method: method, body: values.Encode(), contentType: "application/x-www-form-urlencoded"}
+	} else {
+		u.RawQuery = values.Encode()
+		p.next = get(u)
+	}
+	return nil
+}
+
+type formField struct {
+	Name, Value    string
+	File           bool
+	Input          int
+	Filename, Type string
+	Data           []byte
+}
+
+// formFields keeps duplicate names in document order for multipart forms and FormData.
+func (p *page) formFields(form, button *html.Node, method string) ([]formField, error) {
+	var fields []formField
 	for n := range form.Descendants() {
 		name := attr(n, "name")
 		if n.Type != html.ElementNode || name == "" || disabled(n) {
@@ -52,10 +94,21 @@ func (p *page) submit(form, button *html.Node) error {
 			case "button", "reset", "image":
 				continue
 			case "file":
-				return errors.New("file inputs unsupported")
+				if method == "" {
+					// FormData reuses the input's JavaScript File objects.
+					fields = append(fields, formField{Name: name, File: true, Input: p.id(n)})
+				} else if len(p.files[n]) == 0 {
+					fields = append(fields, formField{Name: name, File: true, Type: "application/octet-stream"})
+				} else {
+					for _, f := range p.files[n] {
+						f.Name = name
+						fields = append(fields, f)
+					}
+				}
+				continue
 			case "password":
 				if method == "GET" {
-					return errors.New("refusing password in GET form")
+					return nil, errors.New("refusing password in GET form")
 				}
 			case "checkbox", "radio":
 				if !has(n, "checked") {
@@ -70,22 +123,16 @@ func (p *page) submit(form, button *html.Node) error {
 		case "select":
 			for _, option := range options(n) {
 				if option.Selected && !option.Disabled {
-					values.Add(name, option.Value)
+					fields = append(fields, formField{Name: name, Value: option.Value})
 				}
 			}
 			continue
 		default:
 			continue
 		}
-		values.Add(name, value)
+		fields = append(fields, formField{Name: name, Value: value})
 	}
-	if method == "POST" {
-		p.next = &request{target: u, method: method, body: values.Encode(), contentType: "application/x-www-form-urlencoded"}
-	} else {
-		u.RawQuery = values.Encode()
-		p.next = get(u)
-	}
-	return nil
+	return fields, nil
 }
 
 func optionValue(n *html.Node) string {

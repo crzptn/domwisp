@@ -18,13 +18,13 @@ shell's PATH. Restart your terminal afterward.
 [Prebuilt binaries](https://github.com/crzptn/domwisp/releases) are available
 for Linux, macOS, and Windows on amd64 and arm64.
 
-**With [Go 1.26+](https://go.dev/doc/install)**
+**With [Go 1.27.0+](https://go.dev/doc/install)**
 
 ```sh
 go install github.com/crzptn/domwisp/cmd/domwisp@latest
 ```
 
-**Build from source** with Go 1.26+ and Make
+**Build from source** with Go 1.27.0+ and Make
 
 ```sh
 git clone https://github.com/crzptn/domwisp.git
@@ -50,6 +50,8 @@ domwisp worker --origin https://example.com
 Send one JSON command per line. Use the `ref` from a control, landmark or
 query match, or target an element with a CSS `selector`.
 See the [worker guide](docs/doc.md) for command fields and a local playground.
+For [browser defaults](docs/doc.md#configuration), edit `~/.domwisp/config.json`
+or pass `--config` with a file like [config.example.json](config.example.json).
 
 | Command | Action |
 | --- | --- |
@@ -57,6 +59,7 @@ See the [worker guide](docs/doc.md) for command fields and a local playground.
 | `{"op":"back"}` | Go to the previous page |
 | `{"op":"forward"}` | Go to the next page after going back |
 | `{"op":"reload"}` | Refresh the current page |
+| `{"op":"scroll","direction":"down","amount":500}` | [Trigger scroll handlers](docs/doc.md#scrolling) |
 | `{"op":"snapshot"}` | Read the current page |
 | `{"op":"snapshot","selectors":true}` | Include generated CSS selectors |
 | `{"op":"snapshot","selector":"article","offset":0,"limit":4000}` | [Read part of a long page](docs/doc.md#reading-long-pages) |
@@ -67,15 +70,17 @@ See the [worker guide](docs/doc.md) for command fields and a local playground.
 | `{"op":"click","selector":"button.save"}` | Click an element |
 | `{"op":"press","key":"Control+Enter"}` | Send a key or shortcut to the focused element |
 | `{"op":"select","selector":"#country","value":"US"}` | Choose a dropdown option by value |
+| `{"op":"upload","ref":12,"path":"photos/pic.jpg"}` | [Attach a file](docs/doc.md#file-uploads) from an approved directory |
 | `{"op":"wait","ms":250}` | Advance JavaScript timers |
 | `{"op":"waitFor","selector":"#inbox","timeout":5000}` | Advance timers until an element matches |
 
-`waitFor` checks the DOM using virtual milliseconds. A zero or omitted
-`timeout` checks immediately. Network requests still take real time.
+Timers are [virtual by default](docs/doc.md#waiting). Use `--timers real` to run
+them between commands. Add `"background":true` to an action to return while
+[fetch and XHR requests](docs/doc.md#background-requests) run in parallel.
 
-History keeps up to 100 entries per session. Back and forward fetch pages
-again and skip direct POST responses. Reload refuses to resubmit a POST.
-Opening a new page after going back clears forward history.
+History keeps up to 100 entries. Back and forward preserve the live page for
+same-document entries and fetch other pages again. Domwisp skips POST replays.
+Page scripts can use [XMLHttpRequest and FormData](docs/doc.md#requests-and-forms).
 
 Use `--allow-external` to follow public HTTPS links and `--allow-post` to
 allow POST requests on the starting origin, including requests from scripts.

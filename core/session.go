@@ -26,43 +26,23 @@ var (
 	ErrTarget = errors.New("unknown, stale or unavailable control")
 )
 
-// Config is supplied by the trusted host, never by page scripts or agent actions.
-type Config struct {
-	Origin        string
-	AllowExternal bool // allow explicit GET navigation to external HTTPS sites
-	AllowPost     bool
-	Profile       string // optional encrypted cookies and localStorage for one user and origin
-	Key           []byte // 32 random bytes when Profile is set
-}
-
-// Action is one browser operation. Target an element by Ref or Selector.
-// For query, Ref scopes the selector to descendants of that element.
-type Action struct {
-	Op        string `json:"op"`
-	URL       string `json:"url,omitempty"`
-	Ref       int    `json:"ref,omitempty"`
-	Selector  string `json:"selector,omitempty"`
-	Selectors bool   `json:"selectors,omitempty"` // Include generated selectors in this response.
-	Offset    int    `json:"offset,omitempty"`    // Unicode code points for snapshot and html, elements for query.
-	Limit     int    `json:"limit,omitempty"`     // Zero uses the operation's default.
-	Value     string `json:"value,omitempty"`
-	Key       string `json:"key,omitempty"`
-	MS        int    `json:"ms,omitempty"`
-	Timeout   int    `json:"timeout,omitempty"` // Virtual milliseconds for waitFor.
-}
-
-// Session owns a single tab. Call Do serially.
+// Session owns a single tab and serializes actions and script callbacks.
 type Session struct {
-	origin    *url.URL
-	allowPost bool
-	client    *http.Client
-	external  http.RoundTripper
-	visits    map[string]*profile
-	profile   *profile
-	page      *page
-	history   history
-	nextRef   int
-	closed    bool
+	origin         *url.URL
+	browser        BrowserConfig
+	acceptLanguage string
+	screen         Screen
+	viewport       Viewport
+	snapshot       SnapshotConfig
+	uploads        uploadPolicy
+	allowPost      bool
+	client         *http.Client
+	external       http.RoundTripper
+	visits         map[string]*profile
+	profile        *profile
+	page           *page
+	nextRef        int
+	loop           eventLoop
 }
 
 // New creates an isolated session. The caller owns the session and should close it.
@@ -78,11 +58,19 @@ func New(cfg Config) (*Session, error) {
 	}
 	u.Path = "/"
 	u.Host = strings.ToLower(u.Host)
+	if err := cfg.resolve(); err != nil {
+		return nil, err
+	}
 	primary, err := newProfile(u, cfg.Profile, cfg.Key)
 	if err != nil {
 		return nil, err
 	}
-	s := &Session{origin: u, profile: primary, allowPost: cfg.AllowPost}
+	primary.cookiesDisabled = !*cfg.Browser.CookiesEnabled
+	s := &Session{
+		origin: u, profile: primary, allowPost: cfg.AllowPost,
+		browser: cfg.Browser, acceptLanguage: cfg.Browser.acceptLanguage(),
+		screen: cfg.Screen, viewport: cfg.Viewport, snapshot: cfg.Snapshot,
+	}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = nil
 	transport.MaxResponseHeaderBytes = 128 << 10
@@ -111,21 +99,24 @@ func New(cfg Config) (*Session, error) {
 			return nil
 		},
 	}
+	if err := s.uploads.init(cfg.Uploads, transport); err != nil {
+		s.release()
+		return nil, err
+	}
+	s.startLoop(cfg.JavaScript)
 	return s, nil
 }
 
-// Close releases the tab, its profiles and idle connections.
-func (s *Session) Close() {
+func (s *Session) release() {
+	s.uploads.close()
 	s.client.CloseIdleConnections()
 	if s.external != nil {
 		(&http.Client{Transport: s.external}).CloseIdleConnections()
 		s.visits = nil
 	}
 	s.page = nil
-	s.history = history{}
 	s.profile = nil
 	s.client.Jar = nil
-	s.closed = true
 }
 
 // Open navigates to an absolute or relative URL and executes page scripts.
@@ -143,7 +134,7 @@ func (s *Session) Click(ctx context.Context, ref int) (Snapshot, error) {
 	return s.Do(ctx, Action{Op: "click", Ref: ref})
 }
 
-// Wait advances the page's virtual timers by up to one minute.
+// Wait runs timers and request callbacks for up to one minute on the page clock.
 func (s *Session) Wait(ctx context.Context, d time.Duration) (Snapshot, error) {
 	if d < 0 || d > time.Minute {
 		return Snapshot{}, errors.New("wait outside supported range")
@@ -153,9 +144,13 @@ func (s *Session) Wait(ctx context.Context, d time.Duration) (Snapshot, error) {
 
 // A turn shares a deadline and request budget across navigations, scripts and fetch.
 type turn struct {
-	ctx      context.Context
-	session  *Session
-	page     *page // document whose scripts and subrequests are running
+	ctx     context.Context
+	session *Session
+	page    *page // document whose scripts and subrequests are running
+	*requestBudget
+}
+
+type requestBudget struct {
 	requests int
 }
 
@@ -166,28 +161,56 @@ func (s *Session) Snapshot(ctx context.Context) (Snapshot, error) {
 	return s.Do(ctx, Action{Op: "snapshot"})
 }
 
-// Do returns the resulting page after one action. A failed action may have
-// reached the server. Do not retry writes without first verifying their effect.
+// Do returns the page after one action. By default, navigation and interaction
+// wait for outstanding fetch and XHR callbacks. Set [Action.Background] to
+// inspect a page while its requests are in flight.
+//
+// A failed action may have reached the server. Check its effect before retrying a write.
 func (s *Session) Do(ctx context.Context, a Action) (Snapshot, error) {
-	if s.closed {
+	cmd := command{ctx: ctx, action: a, reply: make(chan outcome)}
+	select {
+	case <-ctx.Done():
+		return Snapshot{}, ctx.Err()
+	case <-s.loop.ctx.Done():
 		return Snapshot{}, errors.New("session closed")
+	case s.loop.commands <- cmd:
+	}
+	result := <-cmd.reply
+	return result.snapshot, result.err
+}
+
+func (s *Session) perform(ctx context.Context, a Action) (Snapshot, error) {
+	if err := ctx.Err(); err != nil {
+		return Snapshot{}, err
+	}
+	if err := s.snapshot.apply(&a); err != nil {
+		return Snapshot{}, err
 	}
 	switch a.Op {
 	case "snapshot", "html", "query":
-		if err := ctx.Err(); err != nil {
-			return Snapshot{}, err
-		}
 		if s.page == nil {
 			return Snapshot{}, errors.New("open a page first")
 		}
 		return s.page.snapshot(a)
 	}
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	limit := 30 * time.Second
+	if s.loop.real && (a.Op == "waitFor" || a.Op == "wait") {
+		limit += time.Minute
+	}
+	ctx, cancel := context.WithTimeout(ctx, limit)
+	stop := context.AfterFunc(s.loop.ctx, cancel)
+	defer stop()
 	defer cancel()
-	t := &turn{ctx: ctx, session: s, page: s.page}
+	t := s.newTurn(ctx)
 	err := t.run(a)
+	if err == nil && !a.Background && a.Op != "waitFor" {
+		err = t.settle()
+	}
 	if ctx.Err() != nil {
 		err = ctx.Err()
+		if t.page != nil {
+			t.page.cancelRequests()
+		}
 	}
 	if saveErr := s.profile.save(); saveErr != nil {
 		return Snapshot{}, errors.Join(err, fmt.Errorf("saving session after action: %w", saveErr))
@@ -195,13 +218,13 @@ func (s *Session) Do(ctx context.Context, a Action) (Snapshot, error) {
 	if err != nil {
 		return Snapshot{}, err
 	}
-	return s.page.snapshot(Action{Selectors: a.Selectors})
+	a.Ref, a.Selector = 0, ""
+	return s.page.snapshot(a)
 }
 
 func (t *turn) run(a Action) error {
 	s := t.session
 	var next *request
-	index := -1
 	switch a.Op {
 	case "open":
 		if a.URL == "" {
@@ -218,16 +241,12 @@ func (t *turn) run(a Action) error {
 		next = get(u)
 		next.browse = true
 	case "back", "forward", "reload":
-		var err error
-		index, err = s.history.target(a.Op)
-		if err != nil {
-			return err
-		}
-		next = get(s.history.urls[index])
+		delta := map[string]int{"back": -1, "forward": 1, "reload": 0}
+		next = traverse(delta[a.Op])
 		next.browse = true
 	case "wait", "waitFor":
 		return t.wait(a)
-	case "click", "fill", "press", "select":
+	case "click", "fill", "press", "select", "scroll", "upload":
 		if s.page == nil {
 			return errors.New("open a page first")
 		}
@@ -248,23 +267,59 @@ func (t *turn) run(a Action) error {
 		if next == nil {
 			return nil
 		}
-		if next.replace {
-			index = s.history.current
-		}
 		if clicked != nil && next.method == "GET" && *clicked == *next.target {
 			next.browse = true
 		}
 	default:
 		return errors.New("unknown action")
 	}
-	return t.navigate(next, index)
+	return t.navigate(next)
 }
 
-// Commit only the final document. A blocked redirect or failed load leaves
-// the previous page and both directions of its history intact.
-func (t *turn) navigate(next *request, index int) error {
+func (t *turn) navigate(next *request) error {
 	s := t.session
+	defer func() {
+		if t.page != nil && t.page != s.page {
+			t.page.cancelRequests()
+		}
+	}()
+	var base history
+	if s.page != nil {
+		base = s.page.history
+	}
+	index := -1
 	for range maxNavigations {
+		if next.replace && t.page == s.page && s.page != nil {
+			index = base.current
+		}
+		traversing := next.traverse
+		if traversing {
+			p := t.page
+			if p == nil {
+				return ErrNoHistory
+			}
+			base = p.history
+			i, err := base.target(next.delta)
+			if err != nil {
+				return err
+			}
+			entry := base.entries[i]
+			if next.delta != 0 && entry.doc == base.active().doc {
+				p.history.current, p.url = i, entry.url
+				if err := p.run(t, Action{Op: "popstate"}); err != nil {
+					return err
+				}
+				if p.next == nil {
+					s.page = p
+					return nil
+				}
+				base, index, next = p.history, -1, p.next
+				continue
+			}
+			index = i
+			next = &request{target: entry.url, method: "GET", browse: next.browse}
+		}
+		next.document = true
 		resp, err := t.load(next)
 		if err != nil {
 			return err
@@ -282,6 +337,7 @@ func (t *turn) navigate(next *request, index int) error {
 			return errors.New("invalid HTML")
 		}
 		p := newPage(s, doc, resp)
+		p.history = base.loaded(index, resp, traversing)
 		t.page = p
 		if err := p.run(t, Action{Op: "open"}); err != nil {
 			return err
@@ -290,7 +346,6 @@ func (t *turn) navigate(next *request, index int) error {
 			return err
 		}
 		if p.next == nil {
-			s.history.commit(index, resp)
 			s.page = p
 			return nil
 		}

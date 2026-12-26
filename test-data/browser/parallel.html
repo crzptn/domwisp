@@ -1,0 +1,14 @@
+<!doctype html>
+<p></p>
+<script>
+  const xhr = new XMLHttpRequest()
+  xhr.open('GET', '/messages')
+  const messages = new Promise(resolve => { xhr.onload = () => resolve(xhr.responseText) })
+  xhr.send()
+  const get = path => fetch(path).then(r => r.text())
+  Promise.all([get('/profile'), messages, get('/notifications')]).then(async values => {
+    localStorage.setItem('user', values[0])
+    const combined = await get('/summary')
+    document.querySelector('p').textContent = values.join('|') + '|' + combined
+  })
+</script>

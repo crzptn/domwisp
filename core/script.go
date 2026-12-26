@@ -3,10 +3,12 @@ package core
 import (
 	"context"
 	"embed"
+	"encoding/base64"
 	"errors"
 	"net/url"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/andybalholm/cascadia"
 	"github.com/dop251/goja"
@@ -26,8 +28,9 @@ func compilePlatform() *goja.Program {
 	var src strings.Builder
 	src.WriteString("(function (host, root, url) {\n")
 	for _, file := range []string{
-		"events.js", "dom.js", "location.js", "storage.js",
-		"timers.js", "fetch.js", "keyboard.js", "window.js",
+		"events.js", "dom.js", "url.js", "location.js", "storage.js", "screen.js",
+		"timers.js", "formdata.js", "structured_clone.js", "history.js", "abort.js",
+		"fetch.js", "xhr.js", "keyboard.js", "scroll.js", "window.js",
 	} {
 		code, err := platform.ReadFile("platform/" + file)
 		if err != nil {
@@ -41,18 +44,25 @@ func compilePlatform() *goja.Program {
 }
 
 type page struct {
-	s        *Session
-	doc      *html.Node
-	url      *url.URL
-	status   int
-	vm       *goja.Runtime
-	dispatch goja.Callable
-	ids      map[*html.Node]int
-	nodes    map[int]*html.Node
-	refs     map[int]*html.Node
-	warnings []string
+	scrollX, scrollY float64
+	history          history
+	clock            pageClock
+	pending          map[int]pendingRequest
+	results          chan networkResult
+	requestID        int
+	s                *Session
+	doc              *html.Node
+	url              *url.URL
+	status           int
+	vm               *goja.Runtime
+	dispatch         goja.Callable
+	ids              map[*html.Node]int
+	nodes            map[int]*html.Node
+	refs             map[int]*html.Node
+	files            map[*html.Node][]formField
+	warnings         []string
 
-	// Only set while executing a command.
+	// Current script execution, including callbacks between commands.
 	turn    *turn
 	next    *request
 	failure error
@@ -62,10 +72,14 @@ func newPage(s *Session, doc *html.Node, r *response) *page {
 	vm := goja.New()
 	vm.SetParserOptions(parser.WithDisableSourceMaps)
 	vm.SetMaxCallStackSize(512)
-	return &page{
+	p := &page{
+		clock:   pageClock{started: time.Now(), real: s.loop.real, timers: make(map[int]pageTimer)},
+		pending: make(map[int]pendingRequest), results: make(chan networkResult),
 		s: s, doc: doc, url: r.url, status: r.status, vm: vm,
 		ids: make(map[*html.Node]int), nodes: make(map[int]*html.Node), refs: make(map[int]*html.Node),
 	}
+	vm.SetTimeSource(func() time.Time { return p.clock.started.Add(p.clock.now()) })
+	return p
 }
 
 // ref exposes a node to the caller. IDs used only by page scripts stay private.
@@ -121,10 +135,35 @@ func (p *page) withTurn(t *turn, run func() error) error {
 			p.warn("unhandled promise rejection")
 		}
 	}()
-	stop := context.AfterFunc(t.ctx, func() { p.vm.Interrupt("deadline") })
-	defer stop()
+	interrupted := make(chan struct{})
+	stop := context.AfterFunc(t.ctx, func() {
+		p.vm.Interrupt("deadline")
+		close(interrupted)
+	})
+	defer func() {
+		if !stop() {
+			<-interrupted
+			p.vm.ClearInterrupt()
+		}
+	}()
 	err := run()
+	// Return through Goja between tasks so promise callbacks run first.
+	for steps := 0; err == nil && t.ctx.Err() == nil && p.dispatch != nil && p.next == nil && p.failure == nil; steps++ {
+		if steps >= 1000 {
+			return errors.New("page task limit reached")
+		}
+		var result goja.Value
+		result, err = p.dispatch(goja.Undefined(), p.vm.ToValue("task"))
+		if err != nil {
+			err = errors.New("JavaScript task failed")
+			break
+		}
+		if !result.ToBoolean() {
+			break
+		}
+	}
 	if t.ctx.Err() != nil && t.session.page == p {
+		p.cancelRequests()
 		t.session.page = nil // Discard the interrupted runtime.
 		return t.ctx.Err()
 	}
@@ -139,6 +178,7 @@ func (p *page) run(t *turn, a Action) error {
 }
 
 func (p *page) act(a Action) error {
+	var arg any = a.Key
 	switch a.Op {
 	case "open":
 		if err := p.initialize(); err != nil {
@@ -148,6 +188,16 @@ func (p *page) act(a Action) error {
 		if err := selectOption(p.node(a.Ref), a.Value); err != nil {
 			return err
 		}
+	case "upload":
+		n := p.node(a.Ref)
+		if err := p.selectFiles(n, a); err != nil {
+			return err
+		}
+		files := make([]map[string]any, len(p.files[n]))
+		for i, f := range p.files[n] {
+			files[i] = map[string]any{"name": f.Filename, "type": f.Type, "data": p.vm.NewArrayBuffer(f.Data)}
+		}
+		arg = files
 	case "fill":
 		n := p.node(a.Ref)
 		if has(n, "readonly") || attr(n, "aria-readonly") == "true" {
@@ -170,9 +220,19 @@ func (p *page) act(a Action) error {
 		if !validKey(a.Key) {
 			return errors.New("invalid key or shortcut")
 		}
+	case "scroll":
+		if a.Amount < 0 {
+			return errors.New("scroll amount must be nonnegative")
+		}
+		switch a.Direction {
+		case "", "down", "up", "left", "right", "top", "bottom":
+			arg = a.Direction
+		default:
+			return errors.New("invalid scroll direction")
+		}
 	}
 	if p.next == nil && p.failure == nil {
-		_, err := p.dispatch(goja.Undefined(), p.vm.ToValue(a.Op), p.vm.ToValue(a.Ref), p.vm.ToValue(a.Key))
+		_, err := p.dispatch(goja.Undefined(), p.vm.ToValue(a.Op), p.vm.ToValue(a.Ref), p.vm.ToValue(arg), p.vm.ToValue(a.Amount))
 		if err != nil {
 			return errors.New("JavaScript event failed")
 		}
@@ -221,6 +281,9 @@ func (p *page) initialize() error {
 			code = resp.body
 		}
 		if _, err := p.vm.RunScript("page.js", code); err != nil {
+			if p.turn.ctx.Err() != nil {
+				return p.turn.ctx.Err()
+			}
 			p.warn("page script failed")
 		}
 		if p.next != nil || p.failure != nil {
@@ -234,10 +297,20 @@ func (p *page) initialize() error {
 // session, HTTP client, jar, filesystem or Go DOM nodes into the runtime.
 func (p *page) bindings() map[string]any {
 	profile := p.s.pageProfile(p.url)
+	b, screen, viewport := p.s.browser, p.s.screen, p.s.viewport
 	return map[string]any{
-		"storage":   profile.storage,
-		"cookie":    func() string { return profile.documentCookie(p.url) },
-		"setCookie": func(raw string) { profile.setDocumentCookie(p.url, raw) },
+		"userAgent": b.UserAgent, "platform": b.Platform,
+		"language": b.Language, "languages": b.Languages,
+		"cookieEnabled": !profile.cookiesDisabled,
+		"screenWidth":   screen.Width, "screenHeight": screen.Height,
+		"colorDepth": screen.ColorDepth, "devicePixelRatio": screen.DevicePixelRatio,
+		"width": viewport.Width, "height": viewport.Height,
+		"parseURL":   parseURL,
+		"decodeForm": decodeForm,
+		"encodeForm": encodeForm,
+		"storage":    profile.storage,
+		"cookie":     func() string { return profile.documentCookie(p.url) },
+		"setCookie":  func(raw string) { profile.setDocumentCookie(p.url, raw) },
 		"query": func(id int, selector string) []int {
 			m, err := compileSelector(selector)
 			if err != nil {
@@ -344,6 +417,16 @@ func (p *page) bindings() map[string]any {
 				}
 			}
 		},
+		"scrolled":      func(x, y float64) { p.scrollX, p.scrollY = x, y },
+		"historyLength": func() int { return len(p.history.entries) },
+		"historyState":  func() string { return p.history.active().state },
+		"currentURL":    func() string { return p.url.String() },
+		"updateHistory": p.updateHistory,
+		"traverse": func(delta int) {
+			if _, err := p.history.target(delta); err == nil {
+				p.next = traverse(delta)
+			}
+		},
 		"resolve": func(raw string) string {
 			u, err := p.url.Parse(raw)
 			if err != nil {
@@ -366,20 +449,26 @@ func (p *page) bindings() map[string]any {
 				p.failure = err
 			}
 		},
-		"fetch": func(raw, method, body, contentType, authorization, csrf string) any {
-			u, err := p.url.Parse(raw)
+		"fetch":         p.scriptRequest,
+		"fetchAsync":    p.startRequest,
+		"cancelRequest": p.cancelRequest,
+		"setTimer":      p.setTimer,
+		"clearTimer":    func(id int) { delete(p.clock.timers, id) },
+		"now":           func() float64 { return float64(p.clock.now()) / float64(time.Millisecond) },
+		"packBytes":     func(buf goja.ArrayBuffer) string { return base64.StdEncoding.EncodeToString(buf.Bytes()) },
+		"unpackBytes": func(data string) goja.ArrayBuffer {
+			buf, err := base64.StdEncoding.DecodeString(data)
 			if err != nil {
-				return nil
+				panic(p.vm.NewTypeError("invalid buffer"))
 			}
-			resp, err := p.turn.load(&request{
-				target: u, method: strings.ToUpper(method), body: body,
-				contentType: contentType, authorization: authorization, csrf: csrf,
-			})
-			if err != nil {
-				p.warn("fetch blocked or failed")
-				return nil
-			}
-			return map[string]any{"status": resp.status, "body": resp.body, "url": resp.url.String()}
+			return p.vm.NewArrayBuffer(buf)
+		},
+		"encodeText": func(text string) goja.ArrayBuffer { return p.vm.NewArrayBuffer([]byte(text)) },
+		"decodeText": func(data []byte) string { return string(data) },
+		"clearFiles": func(id int) { delete(p.files, p.node(id)) },
+		"formFields": func(form, button int) []formField {
+			fields, _ := p.formFields(p.node(form), p.nodes[button], "")
+			return fields
 		},
 	}
 }

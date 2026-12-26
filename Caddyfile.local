@@ -1,0 +1,8 @@
+
+domwisp.test.local {
+	tls internal
+	bind 127.0.0.1
+	reverse_proxy 127.0.0.1:9090 {
+		flush_interval -1
+	}
+}

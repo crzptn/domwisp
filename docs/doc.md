@@ -1,22 +1,205 @@
 # Domwisp worker
 
-From the repository root, start the playground at [localhost:9090](http://localhost:9090/).
+The playground uses [domwisp.test.local](https://domwisp.test.local/) over HTTPS.
+Make sure `/etc/hosts` maps `domwisp.test.local` to `127.0.0.1` and your system
+trusts Caddy's local CA.
+
+From the repository root, start the Python server and Caddy in separate terminals.
 
 ```sh
 python3 test-data/server.py
 ```
 
-In a second terminal, start a worker. The two login forms need `--allow-post`.
+```sh
+caddy run --config Caddyfile.local --adapter caddyfile
+```
+
+In another terminal, build and start the worker with `config.example.json`.
 
 ```sh
-make build
-./build/domwisp worker --origin http://localhost:9090 --allow-post
+make run
 ```
 
 Send one JSON object per line. Start with `open`. Most commands return a
 snapshot with `url`, `status`, `title`, `text` and `controls`. Failed commands
 return an `error`.
 The worker keeps the same session until you close its input with Ctrl+D.
+
+Inspect the browser settings, then build and follow a link to check URL encoding.
+
+```jsonl
+{"op":"open","url":"/"}
+{"op":"snapshot","selector":"#browser"}
+{"op":"fill","selector":"#query","value":"Go + JavaScript"}
+{"op":"click","selector":"#build-url"}
+{"op":"click","selector":"#generated-link"}
+{"op":"snapshot","selector":"#decoded"}
+```
+
+The final snapshot shows `Search term “Go + JavaScript” · Tags go, browser`.
+
+## Configuration
+
+The CLI reads `~/.domwisp/config.json` if it exists. Use `--config PATH` for
+another file. Start with [config.example.json](../config.example.json) or
+set just the fields you need.
+
+```json
+{
+  "browser": {"userAgent": "Reader/1.0", "language": "fr-CA"},
+  "javascript": {"timers": "virtual", "maxConcurrentRequests": 6},
+  "viewport": {"width": 390, "height": 844},
+  "snapshot": {"limit": 1000, "controlsLimit": 20, "landmarksLimit": 5}
+}
+```
+
+Each field uses the first available value in this order.
+
+1. The current action's response options
+2. CLI flags
+3. Environment variables
+4. The JSON file
+5. Built-in defaults
+
+| CLI flag | Environment variable | JSON field |
+| --- | --- | --- |
+| `--config` | `DOMWISP_CONFIG` | — |
+| `--user-agent` | `DOMWISP_USER_AGENT` | `browser.userAgent` |
+| `--platform` | `DOMWISP_PLATFORM` | `browser.platform` |
+| `--language` | `DOMWISP_LANGUAGE` | `browser.language` |
+| `--timers` | `DOMWISP_TIMERS` | `javascript.timers` |
+| `--max-concurrent-requests` | `DOMWISP_MAX_CONCURRENT_REQUESTS` | `javascript.maxConcurrentRequests` |
+| `--allow-post` | `DOMWISP_ALLOW_POST` | `navigation.allowPost` |
+| `--allow-external` | `DOMWISP_ALLOW_EXTERNAL` | `navigation.allowExternal` |
+| `--upload-dir` | `DOMWISP_UPLOAD_DIR` | `uploads.directories` |
+| `--allow-external-uploads` | `DOMWISP_ALLOW_EXTERNAL_UPLOADS` | `uploads.allowExternal` |
+| `--upload-max-size` | `DOMWISP_UPLOAD_MAX_SIZE` | `uploads.maxSize` |
+| `--selectors` | `DOMWISP_SELECTORS` | `snapshot.selectors` |
+| `--snapshot-limit` | `DOMWISP_SNAPSHOT_LIMIT` | `snapshot.limit` |
+
+Use `--allow-post=false` to override a saved permission. Keep profile keys in
+`DOMWISP_KEY`. An explicit file must exist. Invalid JSON and unknown fields
+stop startup.
+
+In Go, `domwisp.New` uses the supplied settings. To load a file, call
+`cfg, err := domwisp.LoadConfig(path)`, check the error, set `cfg.Origin`,
+then call `domwisp.New(cfg)`.
+
+## Page scripts
+
+HTTP requests and `navigator` share the user agent and language preferences.
+`browser.language` comes first in `navigator.languages` and `Accept-Language`.
+The platform defaults to the host OS. Setting `browser.cookiesEnabled` to
+`false` disables HTTP cookies and `document.cookie` while preserving saved
+cookies and localStorage.
+
+The default screen is 1920×1080 and the viewport is 1280×720 CSS pixels.
+An omitted viewport dimension inherits the corresponding explicit screen
+dimension. Scripts can read `screen`, `innerWidth`, `innerHeight` and
+`devicePixelRatio`. Basic `matchMedia` queries support viewport width, height,
+orientation and resolution. Dimensions stay fixed and Domwisp skips CSS layout.
+
+`URL` and `URLSearchParams` are available automatically. A URL's `searchParams`
+stays in sync with its query string. Existing origin and POST rules apply to
+`fetch`, `XMLHttpRequest` and navigation.
+
+### Requests and forms
+
+`XMLHttpRequest` supports same-origin GET and authorized POST, ready-state
+and progress events, response headers, and text, JSON, ArrayBuffer and Blob
+responses. Fetch and asynchronous XHR share six concurrent request slots by
+default. Set `javascript.maxConcurrentRequests` to a value from 1 to 24.
+The session runs JavaScript callbacks one at a time. Synchronous XHR
+(`open(method, url, false)`) blocks the page until the response arrives.
+
+Use `xhr.abort()` or pass an `AbortController` signal to `fetch` to cancel
+queued or active requests. Loading a new document or closing the session
+also cancels outstanding requests. Cancellation cannot undo a server write.
+
+Request headers are limited to `Accept`, `Authorization`, `X-CSRF-Token`,
+`X-Requested-With` and POST `Content-Type`. Cookie headers stay under
+browser control.
+
+`new FormData(form)` collects successful fields in order, including repeated
+names. Send it with XHR or `fetch` for multipart encoding. Native multipart
+forms work too. Scripts can attach in-memory `Blob` and `File` objects.
+See [file uploads](#file-uploads) for file selection and size limits.
+
+On the playground, start the worker with `DOMWISP_ALLOW_POST=true make run`
+to include the last step, which sends a generated text attachment.
+
+```jsonl
+{"op":"open","url":"/"}
+{"op":"click","selector":"#xhr"}
+{"op":"fill","selector":"#note","value":"Hello"}
+{"op":"click","selector":"#inspect-data"}
+{"op":"click","selector":"#send-data"}
+```
+
+### Background requests
+
+By default, actions such as `open` and `click` wait for pending fetch and XHR
+callbacks, including requests started by those callbacks. Add
+`"background":true` to return once the page scripts and event handlers finish.
+The worker continues processing responses between commands in both timer modes.
+Snapshots include `pendingRequests` while work is outstanding. Reading with
+`snapshot`, `html` or `query` returns the current DOM immediately.
+
+The playground sends two fetches and one XHR. Each endpoint waits half a second.
+
+```jsonl
+{"op":"open","url":"/"}
+{"op":"click","selector":"#parallel","background":true}
+{"op":"waitFor","selector":"#batch-ready","timeout":3000}
+{"op":"snapshot","selector":"#network"}
+```
+
+To try cancellation, send `{"op":"click","selector":"#abort"}` immediately
+after starting the batch. The result shows “Requests cancelled”.
+
+## File uploads
+
+File access is off by default. On the playground, allow a directory and
+enable POST for the final submission.
+
+```sh
+DOMWISP_UPLOAD_DIR=test-data/browser DOMWISP_ALLOW_POST=true make run
+```
+
+```jsonl
+{"op":"open","url":"/"}
+{"op":"upload","selector":"#files","path":"test-data/browser/login.html","filename":"sample.html"}
+{"op":"snapshot","selector":"#selection"}
+{"op":"click","selector":"#send-files"}
+```
+
+`upload` replaces the selection of an `input[type=file]` on the primary origin.
+Use a `selector` or `ref`. Page scripts can read the selected files immediately
+and react to `input` and `change`. The action itself does not submit the form.
+
+Repeat `--upload-dir` to allow multiple directories. Relative paths resolve
+from the worker's working directory. Absolute paths and `~/` work too.
+The page receives a filename and file contents. Use `filename` to rename
+an attachment without changing the source.
+
+Enable remote sources separately with `--allow-external-uploads`. Downloads
+use public HTTPS on port 443, check redirects and omit session cookies.
+Use an actual public file URL in place of the example below.
+
+```jsonl
+{"op":"upload","ref":12,"url":"https://cdn.example.com/photo.jpg"}
+{"op":"upload","ref":12,"files":[{"path":"~/Pictures/local.png"},{"url":"https://cdn.example.com/image","filename":"banner.jpg"}]}
+{"op":"upload","ref":12,"files":[]}
+```
+
+Multiple files require a control with `"multiple":true`. An empty list clears
+the selection. If a source fails, the previous selection stays in place.
+The default limit is 10 MiB of file data per selection or request.
+Multipart fields and headers have a separate 2 MiB budget.
+
+In Go, configure `domwisp.UploadConfig` in `Config.Uploads`, then call
+`session.Upload(ctx, ref, domwisp.UploadFile{Path: "photos/pic.jpg"})`
+or `session.UploadSelector(ctx, "#files", files...)`.
 
 ## Navigation
 
@@ -26,8 +209,8 @@ Every command needs an `op`. The tables list the other fields.
 | --- | --- | --- |
 | `open` | `url` | Load an absolute URL or a relative path. |
 | `snapshot` | None | Read the current page or a [section](#reading-long-pages) without reloading. |
-| `back` | None | Load the previous page. |
-| `forward` | None | Load the next page after going back. |
+| `back` | None | Restore the previous entry. |
+| `forward` | None | Restore the next entry after going back. |
 | `reload` | None | Fetch the current page again. |
 
 ```jsonl
@@ -41,6 +224,26 @@ Every command needs an `op`. The tables list the other fields.
 
 History holds up to 100 entries. Back and forward skip direct POST responses.
 Reload refuses to resubmit a POST.
+
+Scripts share this history through `pushState`, `replaceState`, `back`,
+`forward` and `go`. Same-document traversal preserves the DOM and refs,
+updates `location` and fires `popstate`. Scripts can only push or replace URLs
+on the current origin. Each entry allows up to 64 KiB of encoded state.
+
+History and `structuredClone(value)` preserve cycles, shared references,
+`Map`, `Set`, `Date`, `RegExp`, `BigInt`, buffers and typed arrays.
+Cloning a function, DOM node or symbol value raises `DataCloneError`.
+Transfer lists are unsupported. Click `#clone` on the playground, then
+reload to see the saved draft's tags in `#route`.
+
+```jsonl
+{"op":"open","url":"/"}
+{"op":"click","selector":"#push-state"}
+{"op":"click","selector":"#replace-state"}
+{"op":"back"}
+{"op":"forward"}
+{"op":"snapshot","selector":"#route"}
+```
 
 ## Refs and selectors
 
@@ -96,15 +299,47 @@ Each snapshot reports `totalLength` for the selected text. While `hasMore` is
 true, keep the same scope and use the returned `offset + limit` as the next
 offset. Join the chunks directly, including any spaces at their edges.
 
-Offsets start at zero and count Unicode code points. The default and maximum
-`limit` is 16,000. A zero limit uses the default. Domwisp reduces the returned
+Offsets start at zero and count Unicode code points. The built-in maximum
+`limit` is 16,000. Domwisp reduces the returned
 limit if needed to fit 16,000 UTF-8 bytes without splitting a character.
+
+The configured limit applies to snapshots and HTML. An explicit `limit`
+overrides it for one response. Use `0` to request the built-in maximum.
+`query` keeps its own element limit.
+
+```jsonl
+{"op":"snapshot","offset":0,"limit":2000,"selectors":false,"controlsLimit":10,"landmarksLimit":2}
+{"op":"snapshot","offset":2000,"limit":2000}
+```
+
+In Go, use `SelectorsSet: true` or `LimitSet: true` to override a configured
+default with `false` or `0`, respectively.
 
 Snapshot pagination affects only `text`. Each page includes up to 200 controls
 and 50 landmarks from the selected scope. Reading a snapshot does not scroll
 or trigger lazy loading.
 
 In Go, use `session.Do(ctx, domwisp.Action{Op: "snapshot", Selector: "#composer", Limit: 40})`.
+
+## Scrolling
+
+`scroll` moves the virtual viewport and fires scroll events. Use `direction`
+with `down` (default), `up`, `left`, `right`, `top` or `bottom`. A positive
+`amount` specifies pixels. Omit it or send zero to move one viewport.
+Pass a `ref` or `selector` to scroll an element independently.
+
+```jsonl
+{"op":"open","url":"/"}
+{"op":"scroll","direction":"down","amount":500}
+{"op":"scroll","direction":"bottom"}
+{"op":"snapshot","selector":"#feed"}
+```
+
+The playground loads a feed item on each downward scroll. Snapshots report
+nonzero window offsets in `scrollX` and `scrollY`. Scroll extents are virtual
+and grow as you scroll. Layout-based visibility detection is unsupported.
+
+In Go, use `session.Scroll(ctx, "down", 500)`.
 
 ## Forms and keyboard
 
@@ -139,8 +374,13 @@ to activate it. Use `Shift+Tab` to move back.
 | `wait` | None | `ms` | Advance JavaScript timers by the given duration. |
 | `waitFor` | `selector` | `timeout` | Stop when a matching element exists in the DOM or return a timeout error. |
 
-Both durations use virtual milliseconds from 0 to 60000 and default to 0.
-With no timeout, `waitFor` checks immediately. Network requests take real time.
+Both durations accept 0 to 60000 milliseconds and default to 0. With no
+timeout, `waitFor` checks immediately. It returns as soon as the element
+matches, even when other requests are pending.
+
+Virtual timers are the default. Only `wait` and `waitFor` advance the page
+clock, so agents can skip long delays. HTTP requests and XHR timeouts always
+use real time. The following example uses virtual timers.
 
 ```jsonl
 {"op":"open","url":"/"}
@@ -152,9 +392,36 @@ With no timeout, `waitFor` checks immediately. Network requests take real time.
 The button schedules content after 500 ms. The first wait shows “Loading…”
 and the second stops after another 300 ms when “Content ready” appears.
 
+For a live page, start the worker with `DOMWISP_TIMERS=real make run` or
+set `javascript.timers` to `"real"`. Timers keep running between commands.
+In Go, set `cfg.JavaScript.Timers = "real"` before calling `domwisp.New`.
+
+`setTimeout`, `setInterval`, `Date.now()` and `performance.now()` use the
+page clock. `requestAnimationFrame` schedules a callback after 16 ms.
+`queueMicrotask` and promise handlers run before the next timer callback.
+The playground stops its interval after three ticks.
+
+```jsonl
+{"op":"open","url":"/"}
+{"op":"click","selector":"#clock"}
+{"op":"wait","ms":800}
+{"op":"snapshot","selector":"#ticks"}
+```
+
+With real timers you can also wait a second between the click and snapshot
+and skip the `wait` command.
+
 ## Login and storage
 
-Use the local test credentials below. Reload to check that the login persists.
+The sample config disables POST. For the login forms, exit the worker and run
+the built binary with POST enabled on the playground.
+
+```sh
+./build/domwisp worker --origin https://domwisp.test.local --config config.example.json --allow-post
+```
+
+The cookie login sets `Secure` over HTTPS through Caddy. Use the local test
+credentials below and reload to check that the login persists.
 To test localStorage, repeat with `/login-with-to-local-storage`.
 
 ```jsonl

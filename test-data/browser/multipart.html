@@ -1,0 +1,46 @@
+<!doctype html>
+<form action="/native" method="post" enctype="multipart/form-data">
+  <input name="tag" value="a">
+  <input name="tag" value="ignored" disabled>
+  <input type="checkbox" name="tag" value="ignored">
+  <input type="checkbox" name="tag" value="b" checked>
+  <select multiple name="tag">
+    <option selected value="c">C</option>
+    <option selected disabled value="ignored">D</option>
+  </select>
+  <button name="action" value="publish">Publish</button>
+</form>
+<button id="send">Send</button>
+<button id="fetch">Fetch</button>
+<p id="result"></p>
+<script>
+  const form = document.querySelector('form')
+  const result = document.querySelector('#result')
+  document.querySelector('#send').onclick = () => {
+    const data = new FormData(form)
+    data.append('note', 'first')
+    data.append('note', 'second')
+    data.set('note', 'replaced')
+    data.append('upload', new Blob([new Uint8Array([0, 255, 65])]), 'bytes.bin')
+    const xhr = new XMLHttpRequest()
+    const events = []
+    xhr.onreadystatechange = () => events.push(xhr.readyState)
+    xhr.open('POST', '/xhr')
+    xhr.setRequestHeader('X-Requested-With', 'XMLHttpRequest')
+    xhr.setRequestHeader('Cookie', 'spoof=yes')
+    xhr.responseType = 'json'
+    xhr.onload = () => {
+      events.push(xhr.status, xhr.response.message, xhr.getResponseHeader('X-Check'))
+      if (xhr.getResponseHeader('Set-Cookie') || /set-cookie/i.test(xhr.getAllResponseHeaders())) events.push('leak')
+    }
+    xhr.addEventListener('loadend', () => { result.textContent = events.join('|') })
+    xhr.send(data)
+    data.delete('tag')
+    events.push('sent')
+  }
+  document.querySelector('#fetch').onclick = async () => {
+    const data = new FormData(form, form.querySelector('button'))
+    const resp = await fetch('/fetch', {method:'POST', body: data})
+    result.textContent = await resp.text()
+  }
+</script>

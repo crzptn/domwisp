@@ -74,7 +74,7 @@ func (p *page) attributes(n *html.Node) iter.Seq2[string, string] {
 				continue
 			}
 			switch a.Key {
-			case "id", "name", "class", "type", "role", "for", "title", "alt", "placeholder",
+			case "id", "name", "class", "type", "role", "for", "title", "alt", "placeholder", "accept",
 				"aria-label", "aria-labelledby", "aria-expanded", "aria-disabled", "aria-checked",
 				"data-testid", "data-test", "contenteditable", "tabindex", "method":
 			case "disabled", "readonly", "required", "multiple", "checked", "selected":

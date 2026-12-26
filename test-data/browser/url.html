@@ -1,0 +1,20 @@
+<!doctype html>
+<script>
+  const dest = new URL('../submit', location)
+  const params = dest.searchParams
+  dest.search = '?tag=c%2B%2B&tag=two+words&lang=fr'
+  const body = new URLSearchParams(params)
+  params.set('tag', 'c#')
+  params.append('next', new URLSearchParams(location.search).get('next'))
+  params.sort()
+  document.title = dest.href
+  dest.href = location.origin + '/submit?source=page'
+  params.append('count', body.getAll('tag').length)
+  body.delete('lang')
+  body.append('city', 'Montréal')
+  if (!URL.canParse('../submit') && URL.parse('https://[broken') === null && dest.searchParams === params) {
+    fetch(dest, {method: 'POST', body}).then(r => r.text()).then(text => {
+      document.body.textContent = text
+    })
+  }
+</script>

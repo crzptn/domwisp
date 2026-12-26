@@ -32,6 +32,8 @@ func (s *storage) set(key, value string) bool {
 }
 
 func (p *profile) storage(tab bool, op, key, value string) any {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	s := &p.local
 	if tab {
 		s = &p.tab

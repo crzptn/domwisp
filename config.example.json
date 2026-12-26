@@ -1,0 +1,38 @@
+{
+  "browser": {
+    "userAgent": "domwisp/0.1",
+    "platform": "Linux x86_64",
+    "language": "en-US",
+    "languages": ["en-US", "en"],
+    "cookiesEnabled": true
+  },
+  "javascript": {
+    "timers": "virtual",
+    "maxConcurrentRequests": 6
+  },
+  "screen": {
+    "width": 1920,
+    "height": 1080,
+    "devicePixelRatio": 1,
+    "colorDepth": 24
+  },
+  "viewport": {
+    "width": 1280,
+    "height": 720
+  },
+  "navigation": {
+    "allowExternal": false,
+    "allowPost": false
+  },
+  "uploads": {
+    "directories": [],
+    "allowExternal": false,
+    "maxSize": 10485760
+  },
+  "snapshot": {
+    "selectors": false,
+    "limit": 16000,
+    "controlsLimit": 200,
+    "landmarksLimit": 50
+  }
+}

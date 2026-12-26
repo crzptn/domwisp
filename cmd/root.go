@@ -19,6 +19,7 @@ func NewRootCommand() *cobra.Command {
 // NewRootCommandWithVersion attaches release metadata to the CLI.
 func NewRootCommandWithVersion(version, commit, date string) *cobra.Command {
 	var cfg domwisp.Config
+	var opts options
 	root := &cobra.Command{
 		Use:               "domwisp",
 		Version:           version,
@@ -31,14 +32,18 @@ func NewRootCommandWithVersion(version, commit, date string) *cobra.Command {
 		CompletionOptions: cobra.CompletionOptions{DisableDefaultCmd: true},
 	}
 	flags := root.PersistentFlags()
-	flags.StringVar(&cfg.Origin, "origin", "", "primary site origin (required for the worker)")
-	flags.BoolVar(&cfg.AllowExternal, "allow-external", false, "allow navigation to external public HTTPS pages")
-	flags.BoolVar(&cfg.AllowPost, "allow-post", false, "allow POST on the primary origin, including from scripts")
-	flags.StringVar(&cfg.Profile, "profile", "", "encrypted session file (requires DOMWISP_KEY)")
+	opts.bind(flags)
 
 	worker := newWorkerCommand(&cfg)
+	open := newOpenCommand(&cfg)
+	load := func(cmd *cobra.Command, _ []string) error {
+		var err error
+		cfg, err = opts.config(cmd.Flags(), version)
+		return err
+	}
+	root.PreRunE, worker.PreRunE, open.PreRunE = load, load, load
 	root.RunE = worker.RunE
-	root.AddCommand(worker, newOpenCommand(&cfg), newVersionCommand(version, commit, date))
+	root.AddCommand(worker, open, newVersionCommand(version, commit, date))
 	return root
 }
 

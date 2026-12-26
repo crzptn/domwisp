@@ -1,6 +1,7 @@
 package core
 
 import (
+	"cmp"
 	"errors"
 	"net/url"
 	"slices"
@@ -11,26 +12,62 @@ import (
 	"golang.org/x/net/html"
 )
 
-const maxSnapshotBytes = 16000
+const (
+	maxSnapshotBytes = 16000
+	maxControls      = 200
+	maxLandmarks     = 50
+)
+
+func validateLimits(limit, controls, landmarks int) error {
+	if limit < 1 || limit > maxSnapshotBytes {
+		return errors.New("limit must be 0 to 16000")
+	}
+	if controls < 1 || controls > maxControls || landmarks < 1 || landmarks > maxLandmarks {
+		return errors.New("controlsLimit must be 1 to 200 and landmarksLimit must be 1 to 50")
+	}
+	return nil
+}
+
+func (cfg SnapshotConfig) apply(a *Action) error {
+	if !a.SelectorsSet && !a.Selectors {
+		a.Selectors = cfg.Selectors
+	}
+	if a.Op == "query" {
+		return nil
+	}
+	if a.Offset < 0 {
+		return errors.New("offset must be nonnegative")
+	}
+	if a.Limit == 0 && !a.LimitSet {
+		a.Limit = cfg.Limit
+	}
+	a.Limit = cmp.Or(a.Limit, maxSnapshotBytes)
+	a.ControlsLimit = cmp.Or(a.ControlsLimit, cfg.ControlsLimit)
+	a.LandmarksLimit = cmp.Or(a.LandmarksLimit, cfg.LandmarksLimit)
+	return validateLimits(a.Limit, a.ControlsLimit, a.LandmarksLimit)
+}
 
 // Snapshot contains the page text and controls after an action.
 // Offset, Limit and TotalLength count Unicode code points in Text or HTML,
 // or matching elements for [Session.Query].
 // When HasMore is true, request the next slice at Offset + Limit.
 type Snapshot struct {
-	URL         string    `json:"url"`
-	Status      int       `json:"status"`
-	Title       string    `json:"title"`
-	Text        string    `json:"text"`
-	HTML        string    `json:"html,omitempty"`
-	Matches     []Element `json:"matches,omitzero"`
-	Landmarks   []Element `json:"landmarks,omitempty"`
-	Offset      int       `json:"offset"`
-	Limit       int       `json:"limit"`
-	HasMore     bool      `json:"hasMore"`
-	TotalLength int       `json:"totalLength"`
-	Controls    []Control `json:"controls,omitzero"`
-	Warnings    []string  `json:"warnings,omitempty"`
+	URL             string    `json:"url"`
+	Status          int       `json:"status"`
+	Title           string    `json:"title"`
+	Text            string    `json:"text"`
+	HTML            string    `json:"html,omitempty"`
+	ScrollX         float64   `json:"scrollX,omitempty"`
+	ScrollY         float64   `json:"scrollY,omitempty"`
+	Matches         []Element `json:"matches,omitzero"`
+	Landmarks       []Element `json:"landmarks,omitempty"`
+	Offset          int       `json:"offset"`
+	Limit           int       `json:"limit"`
+	HasMore         bool      `json:"hasMore"`
+	TotalLength     int       `json:"totalLength"`
+	Controls        []Control `json:"controls,omitzero"`
+	PendingRequests int       `json:"pendingRequests,omitempty"`
+	Warnings        []string  `json:"warnings,omitempty"`
 }
 
 // Element describes a landmark or a visible match from [Session.Query].
@@ -52,6 +89,8 @@ type Control struct {
 	Href     string   `json:"href,omitempty"`
 	Disabled bool     `json:"disabled,omitempty"`
 	Checked  bool     `json:"checked,omitempty"`
+	Multiple bool     `json:"multiple,omitempty"`
+	Accept   string   `json:"accept,omitempty"`
 	Options  []Option `json:"options,omitempty"`
 }
 
@@ -186,16 +225,11 @@ var titleSelector = cascadia.MustCompile("title")
 func (p *page) snapshot(a Action) (Snapshot, error) {
 	s := Snapshot{
 		URL: safeURL(p.url), Status: p.status, Title: compact(textContent(cascadia.Query(p.doc, titleSelector)), 256),
-		Offset: a.Offset, Limit: a.Limit, Warnings: slices.Clone(p.warnings),
+		Offset: a.Offset, Limit: a.Limit, Warnings: slices.Clone(p.warnings), PendingRequests: len(p.pending),
+		ScrollX: p.scrollX, ScrollY: p.scrollY,
 	}
 	if a.Op == "query" {
 		return p.query(s, a)
-	}
-	if a.Offset < 0 || a.Limit < 0 || a.Limit > maxSnapshotBytes {
-		return Snapshot{}, errors.New("offset must be nonnegative and limit must be 0 to 16000")
-	}
-	if a.Limit == 0 {
-		s.Limit = maxSnapshotBytes
 	}
 	root := p.doc
 	if a.Selector != "" || a.Ref != 0 {
@@ -224,10 +258,10 @@ func (p *page) snapshot(a Action) (Snapshot, error) {
 		if n.Type != html.ElementNode {
 			return
 		}
-		if len(s.Landmarks) < 50 && landmark(n) {
+		if len(s.Landmarks) < a.LandmarksLimit && landmark(n) {
 			s.Landmarks = append(s.Landmarks, Element{Ref: p.ref(n), Tag: n.Data, Selector: idx.selector(n)})
 		}
-		if len(s.Controls) >= 200 {
+		if len(s.Controls) >= a.ControlsLimit {
 			return
 		}
 		c := Control{Kind: n.Data, Label: attr(n, "aria-label"), Disabled: disabled(n)}
@@ -242,6 +276,10 @@ func (p *page) snapshot(a Action) (Snapshot, error) {
 			}
 		case "input":
 			c.Kind = inputType(n)
+			if c.Kind == "file" {
+				c.Multiple = has(n, "multiple")
+				c.Accept = compact(attr(n, "accept"), 200)
+			}
 			c.Checked = has(n, "checked")
 			if c.Kind == "submit" && c.Label == "" {
 				c.Label = attr(n, "value")

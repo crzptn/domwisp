@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/net/publicsuffix"
@@ -21,12 +22,14 @@ import (
 // and expiry, so capture Set-Cookie records (including redirects) for resume.
 type profile struct {
 	*cookiejar.Jar
-	local, tab storage
-	path       string
-	aead       cipher.AEAD
-	scope      []byte
-	records    []*http.Cookie
-	dirty      bool
+	mu              sync.Mutex // HTTP responses can update cookies while scripts access storage.
+	cookiesDisabled bool
+	local, tab      storage
+	path            string
+	aead            cipher.AEAD
+	scope           []byte
+	records         []*http.Cookie
+	dirty           bool
 }
 
 // Session storage belongs to a live tab and never goes to disk.
@@ -94,6 +97,13 @@ func (p *profile) prune() {
 	}
 }
 
+func (p *profile) Cookies(u *url.URL) []*http.Cookie {
+	if p.cookiesDisabled {
+		return nil
+	}
+	return p.Jar.Cookies(u)
+}
+
 func (p *profile) SetCookies(u *url.URL, cookies []*http.Cookie) {
 	p.store(u, cookies, false)
 }
@@ -106,6 +116,11 @@ func (p *profile) setDocumentCookie(u *url.URL, raw string) {
 }
 
 func (p *profile) documentCookie(u *url.URL) string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.cookiesDisabled {
+		return ""
+	}
 	// Filter before matching. Two cookies can share a name and value
 	// yet have different paths and HttpOnly flags.
 	visible := emptyJar()
@@ -122,6 +137,11 @@ func (p *profile) documentCookie(u *url.URL) string {
 }
 
 func (p *profile) store(u *url.URL, cookies []*http.Cookie, fromScript bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.cookiesDisabled {
+		return
+	}
 	p.prune()
 	for _, cookie := range cookies {
 		c := *cookie
@@ -179,6 +199,8 @@ func (p *profile) store(u *url.URL, cookies []*http.Cookie, fromScript bool) {
 }
 
 func (p *profile) save() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	if p.path == "" {
 		return nil
 	}

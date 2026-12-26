@@ -151,6 +151,14 @@ func TestLoginAndResume(t *testing.T) {
 	if do(t, other, Action{Op: "open", URL: "/account"}).Status != 401 {
 		t.Fatal("sessions mixed")
 	}
+	withoutCookies := cfg
+	withoutCookies.Browser.CookiesEnabled = new(false)
+	s = start(t, withoutCookies)
+	if do(t, s, Action{Op: "open", URL: "/account"}).Status != 401 {
+		t.Fatal("sent saved cookies while disabled")
+	}
+	do(t, s, Action{Op: "open", URL: "/logout"})
+	s.Close()
 	s = start(t, cfg)
 	if do(t, s, Action{Op: "open", URL: "/account"}).Status != 200 {
 		t.Fatal("failed to resume")
@@ -160,6 +168,26 @@ func TestLoginAndResume(t *testing.T) {
 	s = start(t, cfg)
 	if do(t, s, Action{Op: "open", URL: "/account"}).Status != 401 {
 		t.Fatal("logout did not persist")
+	}
+}
+
+func TestURLSearchParamsFetch(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /app/form", fixture(t, "url.html"))
+	mux.HandleFunc("POST /submit", func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil || r.Header.Get("Content-Type") != "application/x-www-form-urlencoded;charset=UTF-8" ||
+			r.URL.RawQuery != "source=page&count=2" || string(body) != "tag=c%2B%2B&tag=two+words&city=Montr%C3%A9al" {
+			t.Errorf("unexpected submission: %s %s %s %v", r.URL, r.Header.Get("Content-Type"), body, err)
+		}
+		io.WriteString(w, "received")
+	})
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+	s := start(t, Config{Origin: ts.URL, AllowPost: true})
+	page := do(t, s, Action{Op: "open", URL: "/app/form?next=%2Fa%3Fb%3D1"})
+	if page.Title != ts.URL+"/submit?lang=fr&next=%2Fa%3Fb%3D1&tag=c%23" || page.Text != "received" {
+		t.Fatalf("URL query synchronization: %+v", page)
 	}
 }
 
