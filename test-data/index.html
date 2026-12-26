@@ -49,36 +49,22 @@
   <a id="cookies" href="/login-with-cookies">Cookie login</a> ·
   <a id="storage" href="/login-with-to-local-storage">localStorage login</a>
 
-  <script>
-    const byId = id => document.getElementById(id)
-    const editor = byId('message')
-    const preview = byId('preview')
+  <section id="browser">
+    <h2>Browser settings</h2>
+    <p id="identity"></p>
+    <p id="display"></p>
+    <p id="media"></p>
+  </section>
 
-    byId('composer').onsubmit = event => {
-      event.preventDefault()
-      const author = byId('name').value || 'Anonymous'
-      const notify = byId('notify').checked ? 'on' : 'off'
-      preview.textContent = author + ' (' + byId('country').value + ') · ' +
-        byId('topic').value + ' · Notifications ' + notify + '\n' + editor.innerText
-    }
-    editor.onkeydown = event => {
-      if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
-        event.preventDefault()
-        byId('composer').requestSubmit()
-      } else if (event.key === 'Escape') {
-        editor.textContent = ''
-        preview.textContent = 'Message cleared'
-      }
-    }
+  <section id="urls">
+    <h2>URL and query parameters</h2>
+    <label for="query">Search term</label>
+    <input id="query" type="text" value="Go + JavaScript">
+    <button id="build-url" type="button">Build link</button>
+    <p><a id="generated-link"></a></p>
+    <p id="decoded" role="status">Follow the generated link to see the decoded search term and tags.</p>
+  </section>
 
-    byId('load').onclick = () => {
-      byId('load').disabled = true
-      byId('result').textContent = 'Loading…'
-      setTimeout(() => {
-        byId('result').innerHTML = '<p id="ready">Content ready</p>'
-        byId('load').disabled = false
-      }, 500)
-    }
-  </script>
+  <script src="/index.js"></script>
 </body>
 </html>

@@ -7,13 +7,17 @@ import "github.com/crzptn/domwisp/core"
 
 // These aliases keep the public API interchangeable with the core engine.
 type (
-	Config   = core.Config
-	Session  = core.Session
-	Action   = core.Action
-	Snapshot = core.Snapshot
-	Element  = core.Element
-	Control  = core.Control
-	Option   = core.Option
+	Config         = core.Config
+	BrowserConfig  = core.BrowserConfig
+	Screen         = core.Screen
+	Viewport       = core.Viewport
+	SnapshotConfig = core.SnapshotConfig
+	Session        = core.Session
+	Action         = core.Action
+	Snapshot       = core.Snapshot
+	Element        = core.Element
+	Control        = core.Control
+	Option         = core.Option
 )
 
 var (

@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"time"
@@ -17,6 +18,61 @@ var (
 	ErrAmbiguous   = errors.New("selector matches multiple elements")
 	ErrWaitTimeout = errors.New("timed out waiting for element")
 )
+
+// Action is one browser operation. Target an element by Ref or Selector.
+// For query, Ref scopes the selector to descendants of that element.
+type Action struct {
+	Op             string `json:"op"`
+	URL            string `json:"url,omitempty"`
+	Ref            int    `json:"ref,omitempty"`
+	Selector       string `json:"selector,omitempty"`
+	Selectors      bool   `json:"selectors,omitempty"` // Include generated selectors in this response.
+	Offset         int    `json:"offset,omitempty"`    // Unicode code points for snapshot and html, elements for query.
+	Limit          int    `json:"limit,omitempty"`
+	ControlsLimit  int    `json:"controlsLimit,omitempty"`
+	LandmarksLimit int    `json:"landmarksLimit,omitempty"`
+	SelectorsSet   bool   `json:"-"` // Set to override a true session default with false.
+	LimitSet       bool   `json:"-"` // Set to override the session limit with zero.
+	Value          string `json:"value,omitempty"`
+	Key            string `json:"key,omitempty"`
+	MS             int    `json:"ms,omitempty"`
+	Timeout        int    `json:"timeout,omitempty"` // Virtual milliseconds for waitFor.
+}
+
+type actionFields Action
+
+type actionJSON struct {
+	*actionFields
+	Selectors *bool `json:"selectors,omitempty"`
+	Limit     *int  `json:"limit,omitempty"`
+}
+
+// UnmarshalJSON distinguishes omitted preferences from explicit false and zero.
+func (a *Action) UnmarshalJSON(data []byte) error {
+	v := actionJSON{actionFields: new(actionFields)}
+	if err := json.Unmarshal(data, &v); err != nil {
+		return err
+	}
+	*a = Action(*v.actionFields)
+	if v.Selectors != nil {
+		a.Selectors, a.SelectorsSet = *v.Selectors, true
+	}
+	if v.Limit != nil {
+		a.Limit, a.LimitSet = *v.Limit, true
+	}
+	return nil
+}
+
+func (a Action) MarshalJSON() ([]byte, error) {
+	v := actionJSON{actionFields: (*actionFields)(&a)}
+	if a.Selectors || a.SelectorsSet {
+		v.Selectors = &a.Selectors
+	}
+	if a.Limit != 0 || a.LimitSet {
+		v.Limit = &a.Limit
+	}
+	return json.Marshal(v)
+}
 
 // ClickSelector clicks the matching element. It returns [ErrAmbiguous]
 // if the selector matches more than one element.

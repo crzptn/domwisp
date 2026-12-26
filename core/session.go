@@ -26,43 +26,23 @@ var (
 	ErrTarget = errors.New("unknown, stale or unavailable control")
 )
 
-// Config is supplied by the trusted host, never by page scripts or agent actions.
-type Config struct {
-	Origin        string
-	AllowExternal bool // allow explicit GET navigation to external HTTPS sites
-	AllowPost     bool
-	Profile       string // optional encrypted cookies and localStorage for one user and origin
-	Key           []byte // 32 random bytes when Profile is set
-}
-
-// Action is one browser operation. Target an element by Ref or Selector.
-// For query, Ref scopes the selector to descendants of that element.
-type Action struct {
-	Op        string `json:"op"`
-	URL       string `json:"url,omitempty"`
-	Ref       int    `json:"ref,omitempty"`
-	Selector  string `json:"selector,omitempty"`
-	Selectors bool   `json:"selectors,omitempty"` // Include generated selectors in this response.
-	Offset    int    `json:"offset,omitempty"`    // Unicode code points for snapshot and html, elements for query.
-	Limit     int    `json:"limit,omitempty"`     // Zero uses the operation's default.
-	Value     string `json:"value,omitempty"`
-	Key       string `json:"key,omitempty"`
-	MS        int    `json:"ms,omitempty"`
-	Timeout   int    `json:"timeout,omitempty"` // Virtual milliseconds for waitFor.
-}
-
 // Session owns a single tab. Call Do serially.
 type Session struct {
-	origin    *url.URL
-	allowPost bool
-	client    *http.Client
-	external  http.RoundTripper
-	visits    map[string]*profile
-	profile   *profile
-	page      *page
-	history   history
-	nextRef   int
-	closed    bool
+	origin         *url.URL
+	browser        BrowserConfig
+	acceptLanguage string
+	screen         Screen
+	viewport       Viewport
+	snapshot       SnapshotConfig
+	allowPost      bool
+	client         *http.Client
+	external       http.RoundTripper
+	visits         map[string]*profile
+	profile        *profile
+	page           *page
+	history        history
+	nextRef        int
+	closed         bool
 }
 
 // New creates an isolated session. The caller owns the session and should close it.
@@ -78,11 +58,19 @@ func New(cfg Config) (*Session, error) {
 	}
 	u.Path = "/"
 	u.Host = strings.ToLower(u.Host)
+	if err := cfg.resolve(); err != nil {
+		return nil, err
+	}
 	primary, err := newProfile(u, cfg.Profile, cfg.Key)
 	if err != nil {
 		return nil, err
 	}
-	s := &Session{origin: u, profile: primary, allowPost: cfg.AllowPost}
+	primary.cookiesDisabled = !*cfg.Browser.CookiesEnabled
+	s := &Session{
+		origin: u, profile: primary, allowPost: cfg.AllowPost,
+		browser: cfg.Browser, acceptLanguage: cfg.Browser.acceptLanguage(),
+		screen: cfg.Screen, viewport: cfg.Viewport, snapshot: cfg.Snapshot,
+	}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = nil
 	transport.MaxResponseHeaderBytes = 128 << 10
@@ -172,6 +160,9 @@ func (s *Session) Do(ctx context.Context, a Action) (Snapshot, error) {
 	if s.closed {
 		return Snapshot{}, errors.New("session closed")
 	}
+	if err := s.snapshot.apply(&a); err != nil {
+		return Snapshot{}, err
+	}
 	switch a.Op {
 	case "snapshot", "html", "query":
 		if err := ctx.Err(); err != nil {
@@ -195,7 +186,8 @@ func (s *Session) Do(ctx context.Context, a Action) (Snapshot, error) {
 	if err != nil {
 		return Snapshot{}, err
 	}
-	return s.page.snapshot(Action{Selectors: a.Selectors})
+	a.Ref, a.Selector = 0, ""
+	return s.page.snapshot(a)
 }
 
 func (t *turn) run(a Action) error {

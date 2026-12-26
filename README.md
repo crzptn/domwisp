@@ -18,13 +18,13 @@ shell's PATH. Restart your terminal afterward.
 [Prebuilt binaries](https://github.com/crzptn/domwisp/releases) are available
 for Linux, macOS, and Windows on amd64 and arm64.
 
-**With [Go 1.26+](https://go.dev/doc/install)**
+**With [Go 1.27.0+](https://go.dev/doc/install)**
 
 ```sh
 go install github.com/crzptn/domwisp/cmd/domwisp@latest
 ```
 
-**Build from source** with Go 1.26+ and Make
+**Build from source** with Go 1.27.0+ and Make
 
 ```sh
 git clone https://github.com/crzptn/domwisp.git
@@ -50,6 +50,8 @@ domwisp worker --origin https://example.com
 Send one JSON command per line. Use the `ref` from a control, landmark or
 query match, or target an element with a CSS `selector`.
 See the [worker guide](docs/doc.md) for command fields and a local playground.
+For [browser defaults](docs/doc.md#configuration), edit `~/.domwisp/config.json`
+or pass `--config` with a file like [config.example.json](config.example.json).
 
 | Command | Action |
 | --- | --- |

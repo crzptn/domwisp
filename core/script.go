@@ -26,7 +26,7 @@ func compilePlatform() *goja.Program {
 	var src strings.Builder
 	src.WriteString("(function (host, root, url) {\n")
 	for _, file := range []string{
-		"events.js", "dom.js", "location.js", "storage.js",
+		"events.js", "dom.js", "url.js", "location.js", "storage.js", "screen.js",
 		"timers.js", "fetch.js", "keyboard.js", "window.js",
 	} {
 		code, err := platform.ReadFile("platform/" + file)
@@ -234,10 +234,20 @@ func (p *page) initialize() error {
 // session, HTTP client, jar, filesystem or Go DOM nodes into the runtime.
 func (p *page) bindings() map[string]any {
 	profile := p.s.pageProfile(p.url)
+	b, screen, viewport := p.s.browser, p.s.screen, p.s.viewport
 	return map[string]any{
-		"storage":   profile.storage,
-		"cookie":    func() string { return profile.documentCookie(p.url) },
-		"setCookie": func(raw string) { profile.setDocumentCookie(p.url, raw) },
+		"userAgent": b.UserAgent, "platform": b.Platform,
+		"language": b.Language, "languages": b.Languages,
+		"cookieEnabled": !profile.cookiesDisabled,
+		"screenWidth":   screen.Width, "screenHeight": screen.Height,
+		"colorDepth": screen.ColorDepth, "devicePixelRatio": screen.DevicePixelRatio,
+		"width": viewport.Width, "height": viewport.Height,
+		"parseURL":   parseURL,
+		"decodeForm": decodeForm,
+		"encodeForm": encodeForm,
+		"storage":    profile.storage,
+		"cookie":     func() string { return profile.documentCookie(p.url) },
+		"setCookie":  func(raw string) { profile.setDocumentCookie(p.url, raw) },
 		"query": func(id int, selector string) []int {
 			m, err := compileSelector(selector)
 			if err != nil {

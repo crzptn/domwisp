@@ -11,6 +11,8 @@ function wrap(id) {
 }
 
 class Element extends EventTarget {
+  get clientWidth() { return this === document.documentElement ? host.width : 0 }
+  get clientHeight() { return this === document.documentElement ? host.height : 0 }
   get tagName() { return host.tag(ids.get(this)).toUpperCase() }
   get parentNode() { return wrap(host.parent(ids.get(this))) }
   get form() { return wrap(host.form(ids.get(this))) }

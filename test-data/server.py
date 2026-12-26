@@ -48,11 +48,11 @@ class LoginHandler(BaseHTTPRequestHandler):
   input, button {{display: block; font: inherit; padding: .5rem; margin: .4rem 0 1rem}}
 </style>
 <h1>{title}</h1><main>{content}</main></html>""".encode()
-        self.send_html(body, status)
+        self.send_body(body, status)
 
-    def send_html(self, body, status=200):
+    def send_body(self, body, status=200, content_type="text/html"):
         self.send_response(status)
-        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Type", f"{content_type}; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
@@ -64,7 +64,9 @@ class LoginHandler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.route == "/":
-            self.send_html(INDEX.read_bytes())
+            self.send_body(INDEX.read_bytes())
+        elif self.route == "/index.js":
+            self.send_body(INDEX.with_suffix(".js").read_bytes(), content_type="text/javascript")
         elif self.route == COOKIES:
             cookies = SimpleCookie(self.headers.get("Cookie", ""))
             sid = cookies.get("domwisp_sid")
@@ -94,9 +96,10 @@ class LoginHandler(BaseHTTPRequestHandler):
         if self.route == COOKIES:
             value = "" if logout else COOKIE_TOKEN
             age = 0 if logout else 3600
+            secure = "; Secure" if self.headers.get("X-Forwarded-Proto") == "https" else ""
             self.send_response(303)
             self.send_header("Location", COOKIES)
-            self.send_header("Set-Cookie", f"domwisp_sid={value}; Path={COOKIES}; Max-Age={age}; HttpOnly; SameSite=Lax")
+            self.send_header("Set-Cookie", f"domwisp_sid={value}; Path={COOKIES}; Max-Age={age}; HttpOnly; SameSite=Lax{secure}")
             self.end_headers()
         else:
             action = ("localStorage.removeItem('domwisp-token')" if logout else

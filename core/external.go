@@ -43,7 +43,7 @@ func (t *turn) clientFor(u *url.URL, browse bool) (*http.Client, error) {
 		if len(s.visits) >= 32 {
 			return nil, errors.New("external origin limit reached")
 		}
-		p = &profile{Jar: emptyJar()}
+		p = &profile{Jar: emptyJar(), cookiesDisabled: s.profile.cookiesDisabled}
 		s.visits[key] = p
 	}
 	return &http.Client{Transport: s.external, Jar: p, CheckRedirect: s.client.CheckRedirect}, nil

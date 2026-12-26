@@ -52,7 +52,8 @@ func (t *turn) load(r *request) (*response, error) {
 	if err != nil {
 		return nil, errors.New("invalid request")
 	}
-	req.Header.Set("User-Agent", "domwisp/0.1")
+	req.Header.Set("User-Agent", s.browser.UserAgent)
+	req.Header.Set("Accept-Language", s.acceptLanguage)
 	if r.authorization != "" {
 		req.Header.Set("Authorization", r.authorization)
 	}

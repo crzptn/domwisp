@@ -1,22 +1,101 @@
 # Domwisp worker
 
-From the repository root, start the playground at [localhost:9090](http://localhost:9090/).
+The playground uses [domwisp.test.local](https://domwisp.test.local/) over HTTPS.
+Make sure `/etc/hosts` maps `domwisp.test.local` to `127.0.0.1` and your system
+trusts Caddy's local CA.
+
+From the repository root, start the Python server and Caddy in separate terminals.
 
 ```sh
 python3 test-data/server.py
 ```
 
-In a second terminal, start a worker. The two login forms need `--allow-post`.
+```sh
+caddy run --config Caddyfile.local --adapter caddyfile
+```
+
+In another terminal, build and start the worker with `config.example.json`.
 
 ```sh
-make build
-./build/domwisp worker --origin http://localhost:9090 --allow-post
+make run
 ```
 
 Send one JSON object per line. Start with `open`. Most commands return a
 snapshot with `url`, `status`, `title`, `text` and `controls`. Failed commands
 return an `error`.
 The worker keeps the same session until you close its input with Ctrl+D.
+
+Inspect the browser settings, then build and follow a link to check URL encoding.
+
+```jsonl
+{"op":"open","url":"/"}
+{"op":"snapshot","selector":"#browser"}
+{"op":"fill","selector":"#query","value":"Go + JavaScript"}
+{"op":"click","selector":"#build-url"}
+{"op":"click","selector":"#generated-link"}
+{"op":"snapshot","selector":"#decoded"}
+```
+
+The final snapshot shows `Search term “Go + JavaScript” · Tags go, browser`.
+
+## Configuration
+
+The CLI reads `~/.domwisp/config.json` if it exists. Use `--config PATH` for
+another file. Start with [config.example.json](../config.example.json) or
+set just the fields you need.
+
+```json
+{
+  "browser": {"userAgent": "Reader/1.0", "language": "fr-CA"},
+  "viewport": {"width": 390, "height": 844},
+  "snapshot": {"limit": 1000, "controlsLimit": 20, "landmarksLimit": 5}
+}
+```
+
+Each field uses the first available value in this order.
+
+1. The current action's response options
+2. CLI flags
+3. Environment variables
+4. The JSON file
+5. Built-in defaults
+
+| CLI flag | Environment variable | JSON field |
+| --- | --- | --- |
+| `--config` | `DOMWISP_CONFIG` | — |
+| `--user-agent` | `DOMWISP_USER_AGENT` | `browser.userAgent` |
+| `--platform` | `DOMWISP_PLATFORM` | `browser.platform` |
+| `--language` | `DOMWISP_LANGUAGE` | `browser.language` |
+| `--allow-post` | `DOMWISP_ALLOW_POST` | `navigation.allowPost` |
+| `--allow-external` | `DOMWISP_ALLOW_EXTERNAL` | `navigation.allowExternal` |
+| `--selectors` | `DOMWISP_SELECTORS` | `snapshot.selectors` |
+| `--snapshot-limit` | `DOMWISP_SNAPSHOT_LIMIT` | `snapshot.limit` |
+
+Use `--allow-post=false` to override a saved permission. Keep profile keys in
+`DOMWISP_KEY`. An explicit file must exist. Invalid JSON and unknown fields
+stop startup.
+
+In Go, `domwisp.New` uses the supplied settings. To load a file, call
+`cfg, err := domwisp.LoadConfig(path)`, check the error, set `cfg.Origin`,
+then call `domwisp.New(cfg)`.
+
+## Page scripts
+
+HTTP requests and `navigator` share the user agent and language preferences.
+`browser.language` comes first in `navigator.languages` and `Accept-Language`.
+The platform defaults to the host OS. Setting `browser.cookiesEnabled` to
+`false` disables HTTP cookies and `document.cookie` while preserving saved
+cookies and localStorage.
+
+The default screen is 1920×1080 and the viewport is 1280×720 CSS pixels.
+An omitted viewport dimension inherits the corresponding explicit screen
+dimension. Scripts can read `screen`, `innerWidth`, `innerHeight` and
+`devicePixelRatio`. Basic `matchMedia` queries support viewport width, height,
+orientation and resolution. Dimensions stay fixed and Domwisp skips CSS layout.
+
+`URL` and `URLSearchParams` are available automatically. A URL's `searchParams`
+stays in sync with its query string. Existing origin and POST rules apply to
+`fetch` and navigation.
 
 ## Navigation
 
@@ -96,9 +175,21 @@ Each snapshot reports `totalLength` for the selected text. While `hasMore` is
 true, keep the same scope and use the returned `offset + limit` as the next
 offset. Join the chunks directly, including any spaces at their edges.
 
-Offsets start at zero and count Unicode code points. The default and maximum
-`limit` is 16,000. A zero limit uses the default. Domwisp reduces the returned
+Offsets start at zero and count Unicode code points. The built-in maximum
+`limit` is 16,000. Domwisp reduces the returned
 limit if needed to fit 16,000 UTF-8 bytes without splitting a character.
+
+The configured limit applies to snapshots and HTML. An explicit `limit`
+overrides it for one response. Use `0` to request the built-in maximum.
+`query` keeps its own element limit.
+
+```jsonl
+{"op":"snapshot","offset":0,"limit":2000,"selectors":false,"controlsLimit":10,"landmarksLimit":2}
+{"op":"snapshot","offset":2000,"limit":2000}
+```
+
+In Go, use `SelectorsSet: true` or `LimitSet: true` to override a configured
+default with `false` or `0`, respectively.
 
 Snapshot pagination affects only `text`. Each page includes up to 200 controls
 and 50 landmarks from the selected scope. Reading a snapshot does not scroll
@@ -154,7 +245,15 @@ and the second stops after another 300 ms when “Content ready” appears.
 
 ## Login and storage
 
-Use the local test credentials below. Reload to check that the login persists.
+The sample config disables POST. For the login forms, exit the worker and run
+the built binary with POST enabled on the playground.
+
+```sh
+./build/domwisp worker --origin https://domwisp.test.local --config config.example.json --allow-post
+```
+
+The cookie login sets `Secure` over HTTPS through Caddy. Use the local test
+credentials below and reload to check that the login persists.
 To test localStorage, repeat with `/login-with-to-local-storage`.
 
 ```jsonl

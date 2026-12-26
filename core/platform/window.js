@@ -1,7 +1,13 @@
 const noop = () => {}
 Object.assign(globalThis, {
   window: globalThis, self: globalThis, document, Event, EventTarget, Element, KeyboardEvent,
-  navigator: {language: 'en-US', languages: ['en-US', 'en'], userAgent: 'domwisp/0.1'},
+  navigator: Object.freeze({
+    userAgent: host.userAgent, platform: host.platform, cookieEnabled: host.cookieEnabled,
+    language: host.language, languages: Object.freeze(Array.from(host.languages))
+  }),
+  screen, matchMedia, MediaQueryList, devicePixelRatio: host.devicePixelRatio,
+  innerWidth: host.width, innerHeight: host.height, outerWidth: host.width, outerHeight: host.height,
+  URL, URLSearchParams, origin: location.origin,
   localStorage: storage(false), sessionStorage: storage(true),
   console: {log: noop, debug: noop, warn: noop, error: noop, info: noop},
   addEventListener: EventTarget.prototype.addEventListener.bind(globalThis),

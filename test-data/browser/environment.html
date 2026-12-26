@@ -1,0 +1,16 @@
+<!doctype html>
+<script src="/device.js"></script>
+<script>
+  document.cookie = 'seen=yes'
+  const compact = matchMedia('screen and (max-width: 420px) and (orientation: portrait)')
+  const highDPI = matchMedia('print, (min-resolution: 192dpi)')
+  const wide = matchMedia('(min-width: 60em)')
+  if (compact.matches && highDPI.matches && !wide.matches) {
+    document.title = [screen.orientation.type, screen.availWidth, document.documentElement.clientWidth,
+      window.innerHeight, devicePixelRatio, screen.pixelDepth].join('|')
+  }
+  fetch('/report').then(r => r.text()).then(text => {
+    document.body.textContent = [device, navigator.language, navigator.languages.join(','),
+      navigator.cookieEnabled, document.cookie, text].join('|')
+  })
+</script>

@@ -1,6 +1,7 @@
 package core
 
 import (
+	"cmp"
 	"errors"
 	"net/url"
 	"slices"
@@ -11,7 +12,40 @@ import (
 	"golang.org/x/net/html"
 )
 
-const maxSnapshotBytes = 16000
+const (
+	maxSnapshotBytes = 16000
+	maxControls      = 200
+	maxLandmarks     = 50
+)
+
+func validateLimits(limit, controls, landmarks int) error {
+	if limit < 1 || limit > maxSnapshotBytes {
+		return errors.New("limit must be 0 to 16000")
+	}
+	if controls < 1 || controls > maxControls || landmarks < 1 || landmarks > maxLandmarks {
+		return errors.New("controlsLimit must be 1 to 200 and landmarksLimit must be 1 to 50")
+	}
+	return nil
+}
+
+func (cfg SnapshotConfig) apply(a *Action) error {
+	if !a.SelectorsSet && !a.Selectors {
+		a.Selectors = cfg.Selectors
+	}
+	if a.Op == "query" {
+		return nil
+	}
+	if a.Offset < 0 {
+		return errors.New("offset must be nonnegative")
+	}
+	if a.Limit == 0 && !a.LimitSet {
+		a.Limit = cfg.Limit
+	}
+	a.Limit = cmp.Or(a.Limit, maxSnapshotBytes)
+	a.ControlsLimit = cmp.Or(a.ControlsLimit, cfg.ControlsLimit)
+	a.LandmarksLimit = cmp.Or(a.LandmarksLimit, cfg.LandmarksLimit)
+	return validateLimits(a.Limit, a.ControlsLimit, a.LandmarksLimit)
+}
 
 // Snapshot contains the page text and controls after an action.
 // Offset, Limit and TotalLength count Unicode code points in Text or HTML,
@@ -191,12 +225,6 @@ func (p *page) snapshot(a Action) (Snapshot, error) {
 	if a.Op == "query" {
 		return p.query(s, a)
 	}
-	if a.Offset < 0 || a.Limit < 0 || a.Limit > maxSnapshotBytes {
-		return Snapshot{}, errors.New("offset must be nonnegative and limit must be 0 to 16000")
-	}
-	if a.Limit == 0 {
-		s.Limit = maxSnapshotBytes
-	}
 	root := p.doc
 	if a.Selector != "" || a.Ref != 0 {
 		var err error
@@ -224,10 +252,10 @@ func (p *page) snapshot(a Action) (Snapshot, error) {
 		if n.Type != html.ElementNode {
 			return
 		}
-		if len(s.Landmarks) < 50 && landmark(n) {
+		if len(s.Landmarks) < a.LandmarksLimit && landmark(n) {
 			s.Landmarks = append(s.Landmarks, Element{Ref: p.ref(n), Tag: n.Data, Selector: idx.selector(n)})
 		}
-		if len(s.Controls) >= 200 {
+		if len(s.Controls) >= a.ControlsLimit {
 			return
 		}
 		c := Control{Kind: n.Data, Label: attr(n, "aria-label"), Disabled: disabled(n)}
