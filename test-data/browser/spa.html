@@ -1,0 +1,23 @@
+<!doctype html>
+<button id="push">Push</button>
+<button id="back" onclick="history.back()">Back</button>
+<button id="branch" onclick="history.pushState(null, '', '/branch')">Branch</button>
+<p id="route"></p>
+<script>
+  const route = document.querySelector('#route')
+  if (!history.state) history.replaceState({name:'start'}, '', '/home')
+  function render(state) {
+    route.textContent = [state.name, location.pathname, location.hash, history.length].join('|')
+  }
+  document.querySelector('#push').onclick = () => {
+    const data = {name:'next'}
+    history.pushState(data, '', 'folder/next?private#topic')
+    data.name = 'mutated'
+    try { history.pushState({}, '', 'https://other.example/private') }
+    catch (err) { document.title = err.name }
+    render(history.state)
+  }
+  addEventListener('popstate', event => render(event.state))
+  addEventListener('hashchange', () => { route.textContent += '|hash' })
+  render(history.state)
+</script>

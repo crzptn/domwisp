@@ -16,14 +16,16 @@ func LoadConfig(path string) (Config, error) {
 		return Config{}, err
 	}
 	var file *struct {
-		Browser    BrowserConfig `json:"browser"`
-		Screen     Screen        `json:"screen"`
-		Viewport   Viewport      `json:"viewport"`
+		JavaScript JavaScriptConfig `json:"javascript"`
+		Browser    BrowserConfig    `json:"browser"`
+		Screen     Screen           `json:"screen"`
+		Viewport   Viewport         `json:"viewport"`
 		Navigation struct {
 			AllowExternal bool `json:"allowExternal"`
 			AllowPost     bool `json:"allowPost"`
 		} `json:"navigation"`
 		Snapshot SnapshotConfig `json:"snapshot"`
+		Uploads  UploadConfig   `json:"uploads"`
 	}
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
@@ -35,6 +37,7 @@ func LoadConfig(path string) (Config, error) {
 	}
 	return Config{
 		Browser: file.Browser, Screen: file.Screen, Viewport: file.Viewport,
-		Snapshot: file.Snapshot, AllowExternal: file.Navigation.AllowExternal, AllowPost: file.Navigation.AllowPost,
+		JavaScript: file.JavaScript, Snapshot: file.Snapshot, Uploads: file.Uploads,
+		AllowExternal: file.Navigation.AllowExternal, AllowPost: file.Navigation.AllowPost,
 	}, nil
 }

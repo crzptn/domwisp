@@ -1,0 +1,33 @@
+<!doctype html>
+<form method="post" action="/native" enctype="multipart/form-data">
+  <label for="files">Attachments</label>
+  <input type="file" id="files" name="attachment" multiple>
+  <button type="submit">Submit</button>
+</form>
+<input type="file" id="single">
+<button id="send">Send</button>
+<button id="inspect">Inspect</button>
+<p id="result"></p>
+<script>
+  const input = document.querySelector('#files')
+  const result = document.querySelector('#result')
+  document.querySelector('#inspect').onclick = () => {
+    document.title = Array.from(input.files, f => f.name).join(',')
+  }
+  input.oninput = () => { result.textContent = 'input' }
+  input.onchange = async () => {
+    const files = input.files
+    const parts = new FormData(input.form).getAll(input.name)
+    if (files.length === 0) {
+      result.textContent += ' cleared'
+      return
+    }
+    if (!(files instanceof FileList) || !parts.every((part, i) => part === files.item(i))) return
+    result.textContent += ' change ' + input.value + ' ' + Array.from(files, f => f.name).join(',')
+    if (files.length > 1) result.textContent += ' ' + await files[1].text()
+  }
+  document.querySelector('#send').onclick = async () => {
+    const response = await fetch('/fetch', {method: 'POST', body: new FormData(input.form)})
+    result.textContent = await response.text()
+  }
+</script>

@@ -65,6 +65,56 @@
     <p id="decoded" role="status">Follow the generated link to see the decoded search term and tags.</p>
   </section>
 
+  <section id="routes">
+    <h2>History</h2>
+    <button id="push-state">Push inbox</button>
+    <button id="replace-state">Replace with drafts</button>
+    <button id="clone">Save a cloned draft</button>
+    <button id="history-back">Back</button>
+    <button id="history-forward">Forward</button>
+    <p id="route" role="status"></p>
+  </section>
+
+  <section id="multipart">
+    <h2>FormData</h2>
+    <form id="note-form" action="/multipart" method="post" enctype="multipart/form-data">
+      <label for="note">Note</label>
+      <input id="note" name="note" value="Hello">
+      <label><input type="checkbox" name="tag" value="draft" checked> Draft</label>
+      <label><input type="checkbox" name="tag" value="personal"> Personal</label>
+      <button id="inspect-data" type="button">Preview fields</button>
+      <button id="send-data" type="submit">Send with text attachment</button>
+    </form>
+    <p id="form-result" role="status">Sending requires POST permission.</p>
+  </section>
+
+  <section id="uploads">
+    <h2>File uploads</h2>
+    <form action="/multipart" method="post" enctype="multipart/form-data">
+      <label for="files">Attachments</label>
+      <input id="files" name="attachment" type="file" multiple>
+      <p id="selection" role="status">No files selected</p>
+      <button id="send-files" type="submit">Send attachments</button>
+    </form>
+  </section>
+
+  <section id="events">
+    <h2>Background work</h2>
+    <button id="clock">Run three ticks</button>
+    <p id="ticks" role="status">One tick every 250 ms</p>
+    <button id="parallel">Load three items</button>
+    <button id="abort">Cancel requests</button>
+    <p id="network" role="status">Two fetches and one XHR</p>
+  </section>
+
+  <section id="feed">
+    <h2>XMLHttpRequest and scrolling</h2>
+    <p>Scroll down or click Load more to request the next item.</p>
+    <button id="xhr">Load more</button>
+    <ol id="items"></ol>
+    <p id="feed-status" role="status"></p>
+  </section>
+
   <script src="/index.js"></script>
 </body>
 </html>

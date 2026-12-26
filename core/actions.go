@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/andybalholm/cascadia"
-	"github.com/dop251/goja"
 	"golang.org/x/net/html"
 )
 
@@ -22,21 +21,27 @@ var (
 // Action is one browser operation. Target an element by Ref or Selector.
 // For query, Ref scopes the selector to descendants of that element.
 type Action struct {
-	Op             string `json:"op"`
-	URL            string `json:"url,omitempty"`
-	Ref            int    `json:"ref,omitempty"`
-	Selector       string `json:"selector,omitempty"`
-	Selectors      bool   `json:"selectors,omitempty"` // Include generated selectors in this response.
-	Offset         int    `json:"offset,omitempty"`    // Unicode code points for snapshot and html, elements for query.
-	Limit          int    `json:"limit,omitempty"`
-	ControlsLimit  int    `json:"controlsLimit,omitempty"`
-	LandmarksLimit int    `json:"landmarksLimit,omitempty"`
-	SelectorsSet   bool   `json:"-"` // Set to override a true session default with false.
-	LimitSet       bool   `json:"-"` // Set to override the session limit with zero.
-	Value          string `json:"value,omitempty"`
-	Key            string `json:"key,omitempty"`
-	MS             int    `json:"ms,omitempty"`
-	Timeout        int    `json:"timeout,omitempty"` // Virtual milliseconds for waitFor.
+	Op             string       `json:"op"`
+	URL            string       `json:"url,omitempty"`
+	Path           string       `json:"path,omitempty"`
+	Filename       string       `json:"filename,omitempty"`
+	Files          []UploadFile `json:"files,omitzero"`
+	Ref            int          `json:"ref,omitempty"`
+	Selector       string       `json:"selector,omitempty"`
+	Selectors      bool         `json:"selectors,omitempty"` // Include generated selectors in this response.
+	Offset         int          `json:"offset,omitempty"`    // Unicode code points for snapshot and html, elements for query.
+	Limit          int          `json:"limit,omitempty"`
+	ControlsLimit  int          `json:"controlsLimit,omitempty"`
+	LandmarksLimit int          `json:"landmarksLimit,omitempty"`
+	SelectorsSet   bool         `json:"-"` // Set to override a true session default with false.
+	LimitSet       bool         `json:"-"` // Set to override the session limit with zero.
+	Value          string       `json:"value,omitempty"`
+	Key            string       `json:"key,omitempty"`
+	Direction      string       `json:"direction,omitempty"`
+	Amount         int          `json:"amount,omitempty"`
+	MS             int          `json:"ms,omitempty"`
+	Timeout        int          `json:"timeout,omitempty"`    // Milliseconds for waitFor.
+	Background     bool         `json:"background,omitempty"` // Return without waiting for pending fetch and XHR requests.
 }
 
 type actionFields Action
@@ -100,7 +105,13 @@ func (s *Session) Press(ctx context.Context, key string) (Snapshot, error) {
 	return s.Do(ctx, Action{Op: "press", Key: key})
 }
 
-// WaitFor advances virtual time until an element matches selector or
+// Scroll moves the virtual viewport and fires scroll events. A zero amount
+// moves one viewport. Use [Session.Do] with a ref or selector for an element.
+func (s *Session) Scroll(ctx context.Context, direction string, amount int) (Snapshot, error) {
+	return s.Do(ctx, Action{Op: "scroll", Direction: direction, Amount: amount})
+}
+
+// WaitFor runs page events until an element matches selector or
 // returns [ErrWaitTimeout]. The timeout cannot exceed one minute.
 // A zero timeout checks the current document without running timers.
 func (s *Session) WaitFor(ctx context.Context, selector string, timeout time.Duration) (Snapshot, error) {
@@ -141,7 +152,7 @@ func compileSelector(selector string) (cascadia.Selector, error) {
 }
 
 func (p *page) target(a Action) (*html.Node, error) {
-	if a.Op == "press" && a.Ref == 0 && a.Selector == "" {
+	if (a.Op == "press" || a.Op == "scroll") && a.Ref == 0 && a.Selector == "" {
 		return nil, nil
 	}
 	n := p.refs[a.Ref]
@@ -197,44 +208,5 @@ func (t *turn) wait(a Action) error {
 	if ms < 0 || ms > 60000 {
 		return errors.New("wait must be 0 to 60000 ms")
 	}
-	remaining := float64(ms)
-	for steps := 0; ; steps++ {
-		if err := t.ctx.Err(); err != nil {
-			return err
-		}
-		p := t.page
-		if match != nil && cascadia.Query(p.doc, match) != nil {
-			return nil
-		}
-		if remaining < 0 || (match != nil && ms == 0) {
-			if match == nil {
-				return nil
-			}
-			return ErrWaitTimeout
-		}
-		if steps >= 1000 {
-			return errors.New("timer limit reached")
-		}
-		// Returning to Go between timers lets Goja drain promise callbacks.
-		err := p.withTurn(t, func() error {
-			v, err := p.dispatch(goja.Undefined(), p.vm.ToValue("wait"), goja.Undefined(), p.vm.ToValue(remaining))
-			if err != nil {
-				return errors.New("JavaScript timer failed")
-			}
-			remaining = v.ToFloat()
-			return nil
-		})
-		if err != nil {
-			return err
-		}
-		if p.next != nil {
-			index := -1
-			if p.next.replace {
-				index = t.session.history.current
-			}
-			if err := t.navigate(p.next, index); err != nil {
-				return err
-			}
-		}
-	}
+	return t.waitEvents(time.Duration(ms)*time.Millisecond, match, a.Background)
 }

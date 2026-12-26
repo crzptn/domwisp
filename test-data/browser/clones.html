@@ -1,0 +1,35 @@
+<!doctype html>
+<p></p>
+<script>
+  function check(state) {
+    const key = Array.from(state.index.keys())[0]
+    if (state.index.get(key).has(state) && state.self === state && key === state.key &&
+        state.view.buffer === state.buffer && state.view[0] === 42 &&
+        state.when.getTime() === 123 && state.id === 9007199254740993n &&
+        Object.is(state.special[0], -0) && Number.isNaN(state.special[1]) &&
+        !('1' in state.sparse) && '2' in state.sparse && state.sparse[2] === undefined) {
+      document.querySelector('p').textContent += 'restored '
+    }
+  }
+  if (!history.state) {
+    const key = {id: 3}
+    const buffer = new ArrayBuffer(4)
+    const state = {key, buffer, view: new Uint8Array(buffer, 2), when: new Date(123),
+      id: 9007199254740993n, special: [-0, NaN], sparse: [1,,undefined]}
+    state.view[0] = 42
+    state.index = new Map([[key, new Set([state])]])
+    state.self = state
+    const clone = structuredClone(state)
+    history.pushState(state, '', '?saved')
+    state.view[0] = 0
+    state.index.clear()
+    check(clone)
+    check(history.state)
+    try { history.replaceState({nested: [document.body]}, '', '/broken') }
+    catch (error) { document.title = error.name }
+    history.state.view[0] = 0
+  } else {
+    check(history.state)
+  }
+  addEventListener('popstate', e => { if (e.state) check(e.state) })
+</script>

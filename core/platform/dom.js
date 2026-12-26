@@ -18,8 +18,17 @@ class Element extends EventTarget {
   get form() { return wrap(host.form(ids.get(this))) }
   getAttribute(k) { return host.get(ids.get(this), String(k).toLowerCase()) }
   hasAttribute(k) { return this.getAttribute(k) !== null }
-  setAttribute(k, v) { host.set(ids.get(this), String(k).toLowerCase(), String(v)) }
-  removeAttribute(k) { host.unset(ids.get(this), String(k).toLowerCase()) }
+  setAttribute(k, v) {
+    k = String(k).toLowerCase()
+    v = String(v)
+    if (k === 'type' && this.type === 'file' && v.toLowerCase() !== 'file') clearFiles(this)
+    host.set(ids.get(this), k, v)
+  }
+  removeAttribute(k) {
+    k = String(k).toLowerCase()
+    if (k === 'type' && this.type === 'file') clearFiles(this)
+    host.unset(ids.get(this), k)
+  }
   get textContent() { return host.text(ids.get(this)) }
   set textContent(v) { host.setText(ids.get(this), String(v)) }
   get innerText() { return this.textContent }
@@ -43,13 +52,22 @@ class Element extends EventTarget {
     return option ? [option] : []
   }
   get selectedIndex() { return host.selectedIndex(ids.get(this)) }
+  get files() { return selectedFiles(this) }
   get value() {
+    if (this.tagName === 'INPUT' && this.type === 'file') {
+      return this.files.length ? 'C:\\fakepath\\' + this.files[0].name : ''
+    }
     if (this.tagName === 'TEXTAREA') return this.textContent
     if (this.tagName === 'SELECT') return this.selectedOptions[0]?.value ?? ''
     if (this.tagName === 'OPTION' && !this.hasAttribute('value')) return this.textContent.trim().replace(/\s+/g, ' ')
     return this.getAttribute('value') || ''
   }
   set value(v) {
+    if (this.tagName === 'INPUT' && this.type === 'file') {
+      if (v != null && String(v) !== '') throw new Error('InvalidStateError')
+      clearFiles(this)
+      return
+    }
     if (this.tagName === 'TEXTAREA') this.textContent = v
     else if (this.tagName === 'SELECT') {
       const options = this.options
@@ -86,14 +104,14 @@ class Element extends EventTarget {
       return
     }
     if (toggle) changed(this)
-    if (this.tagName === 'A' && this.hasAttribute('href')) host.navigate(this.getAttribute('href'))
+    if (this.tagName === 'A' && this.hasAttribute('href')) navigateLocation(this.getAttribute('href'))
     if ((this.tagName === 'BUTTON' && !this.type) || this.type === 'submit') {
       if (this.form) this.form.requestSubmit(this)
     }
   }
 }
 
-for (const prop of ['id', 'name', 'type', 'className', 'action', 'method', 'lang']) {
+for (const prop of ['id', 'name', 'type', 'className', 'action', 'method', 'lang', 'accept']) {
   const key = prop === 'className' ? 'class' : prop
   Object.defineProperty(Element.prototype, prop, {
     get() {
@@ -103,7 +121,7 @@ for (const prop of ['id', 'name', 'type', 'className', 'action', 'method', 'lang
     set(v) { this.setAttribute(key, v) }
   })
 }
-for (const key of ['disabled', 'checked', 'hidden', 'selected']) {
+for (const key of ['disabled', 'checked', 'hidden', 'selected', 'multiple']) {
   Object.defineProperty(Element.prototype, key, {
     get() { return this.hasAttribute(key) },
     set(v) { if (v) this.setAttribute(key, ''); else this.removeAttribute(key) }

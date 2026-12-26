@@ -1,0 +1,12 @@
+<!doctype html>
+<section id="feed"></section>
+<script>
+  const feed = document.querySelector('#feed')
+  document.addEventListener('scroll', () => {
+    if (scrollY + innerHeight >= document.scrollingElement.scrollHeight) {
+      feed.insertAdjacentHTML('beforeend', '<p>Loaded</p>')
+    }
+  })
+  window.addEventListener('scroll', () => { document.title = String(pageYOffset) })
+  feed.addEventListener('scroll', () => { feed.textContent = 'Feed ' + feed.scrollTop })
+</script>

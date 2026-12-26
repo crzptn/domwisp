@@ -6,6 +6,10 @@
     "languages": ["en-US", "en"],
     "cookiesEnabled": true
   },
+  "javascript": {
+    "timers": "virtual",
+    "maxConcurrentRequests": 6
+  },
   "screen": {
     "width": 1920,
     "height": 1080,
@@ -19,6 +23,11 @@
   "navigation": {
     "allowExternal": false,
     "allowPost": false
+  },
+  "uploads": {
+    "directories": [],
+    "allowExternal": false,
+    "maxSize": 10485760
   },
   "snapshot": {
     "selectors": false,

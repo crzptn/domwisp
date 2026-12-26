@@ -1,0 +1,10 @@
+<!doctype html>
+<p>loading</p>
+<button onclick="req.abort()">Cancel</button>
+<script>
+  const req = new XMLHttpRequest()
+  req.open('GET', '/work')
+  req.onabort = () => { document.title = 'aborted' }
+  req.onload = () => { document.querySelector('p').id = 'ready' }
+  setTimeout(() => req.send(), 20)
+</script>

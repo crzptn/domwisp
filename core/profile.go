@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/net/publicsuffix"
@@ -21,6 +22,7 @@ import (
 // and expiry, so capture Set-Cookie records (including redirects) for resume.
 type profile struct {
 	*cookiejar.Jar
+	mu              sync.Mutex // HTTP responses can update cookies while scripts access storage.
 	cookiesDisabled bool
 	local, tab      storage
 	path            string
@@ -114,6 +116,8 @@ func (p *profile) setDocumentCookie(u *url.URL, raw string) {
 }
 
 func (p *profile) documentCookie(u *url.URL) string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	if p.cookiesDisabled {
 		return ""
 	}
@@ -133,6 +137,8 @@ func (p *profile) documentCookie(u *url.URL) string {
 }
 
 func (p *profile) store(u *url.URL, cookies []*http.Cookie, fromScript bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	if p.cookiesDisabled {
 		return
 	}
@@ -193,6 +199,8 @@ func (p *profile) store(u *url.URL, cookies []*http.Cookie, fromScript bool) {
 }
 
 func (p *profile) save() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	if p.path == "" {
 		return nil
 	}

@@ -1,0 +1,17 @@
+<!doctype html>
+<p></p>
+<script>
+  const log = s => { document.querySelector('p').textContent += s + ' ' }
+  const start = Date.now()
+  const interval = setInterval(() => {
+    log(Date.now() - start)
+    queueMicrotask(() => log('queued'))
+    Promise.resolve().then(() => {
+      log('microtask')
+      if (performance.now() >= 20) clearInterval(interval)
+    })
+  }, 10)
+  setTimeout(() => log('timeout'), 10)
+  requestAnimationFrame(time => log('frame' + time))
+  cancelAnimationFrame(requestAnimationFrame(() => log('cancelled')))
+</script>

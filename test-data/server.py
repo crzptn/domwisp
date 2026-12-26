@@ -2,6 +2,9 @@
 
 import json
 import secrets
+import time
+from email import policy
+from email.parser import BytesParser
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -67,6 +70,18 @@ class LoginHandler(BaseHTTPRequestHandler):
             self.send_body(INDEX.read_bytes())
         elif self.route == "/index.js":
             self.send_body(INDEX.with_suffix(".js").read_bytes(), content_type="text/javascript")
+        elif self.route == "/feed":
+            query = parse_qs(urlsplit(self.path).query)
+            if query.get("delay") == ["1"]:
+                time.sleep(0.5)
+            page = query.get("page", ["1"])[0]
+            if not page.isdecimal() or len(page) > 6:
+                return self.send_error(400)
+            body = json.dumps({"item": f"Feed item {int(page)}"})
+            try:
+                self.send_body(body.encode(), content_type="application/json")
+            except (BrokenPipeError, ConnectionResetError):
+                pass
         elif self.route == COOKIES:
             cookies = SimpleCookie(self.headers.get("Cookie", ""))
             sid = cookies.get("domwisp_sid")
@@ -83,12 +98,29 @@ class LoginHandler(BaseHTTPRequestHandler):
             self.send_error(404)
 
     def do_POST(self):
-        if self.route not in TITLES:
+        if self.route not in TITLES and self.route != "/multipart":
             return self.send_error(404)
         length = self.headers.get("Content-Length", "")
-        if not length.isdecimal() or len(length) > 4 or int(length) > 4096:
-            return self.send_error(400)
-        form = parse_qs(self.rfile.read(int(length)).decode("utf-8", "replace"))
+        limit = 12 * 1024 * 1024 if self.route == "/multipart" else 4096
+        if not length.isdecimal() or len(length) > 8 or int(length) > limit:
+            return self.send_error(413)
+        body = self.rfile.read(int(length))
+        if self.route == "/multipart":
+            if self.headers.get_content_type() != "multipart/form-data":
+                return self.send_error(415)
+            header = f"Content-Type: {self.headers['Content-Type']}\r\n\r\n"
+            message = BytesParser(policy=policy.default).parsebytes(header.encode() + body)
+            if not message.is_multipart():
+                return self.send_error(400)
+            fields = []
+            for part in message.iter_parts():
+                name = part.get_param("name", header="content-disposition")
+                value = part.get_payload(decode=True) or b""
+                filename = part.get_filename()
+                text = f"{filename} ({len(value)} bytes)" if filename else value.decode("utf-8", "replace")
+                fields.append(f"{name}={text}")
+            return self.send_body(", ".join(fields).encode(), content_type="text/plain")
+        form = parse_qs(body.decode("utf-8", "replace"))
         logout = form.get("logout") == ["1"]
         if not logout and (form.get("username") != ["admin"] or form.get("password") != ["admin"]):
             return self.page("<p>Invalid username or password</p>" + LOGIN, 401)

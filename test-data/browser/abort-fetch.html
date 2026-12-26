@@ -1,0 +1,14 @@
+<!doctype html>
+<button>Start second request</button>
+<script>
+  const controller = new AbortController()
+  fetch('/hold', {signal: controller.signal}).catch(error => { document.title += error.name })
+  document.querySelector('button').onclick = () => {
+    const xhr = new XMLHttpRequest()
+    xhr.open('GET', '/queued')
+    xhr.timeout = 50
+    xhr.ontimeout = () => { document.title = 'timeout|' }
+    xhr.onloadend = () => controller.abort()
+    xhr.send()
+  }
+</script>

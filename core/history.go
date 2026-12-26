@@ -13,12 +13,12 @@ var (
 	ErrPostReplay = errors.New("cannot reload a POST response")
 )
 
-// Back loads the previous GET page in this tab.
+// Back restores the previous entry, fetching it only when the document changes.
 func (s *Session) Back(ctx context.Context) (Snapshot, error) {
 	return s.Do(ctx, Action{Op: "back"})
 }
 
-// Forward loads the next GET page after Back.
+// Forward restores the next entry after [Session.Back].
 func (s *Session) Forward(ctx context.Context) (Snapshot, error) {
 	return s.Do(ctx, Action{Op: "forward"})
 }
@@ -28,55 +28,98 @@ func (s *Session) Reload(ctx context.Context) (Snapshot, error) {
 	return s.Do(ctx, Action{Op: "reload"})
 }
 
-// Only retain final GET URLs. A nil slot marks a POST result so that replay
-// never requires saving form data or guessing a different request method.
+const maxHistory = 100
+
+// Entries for one document share an identity without retaining its DOM or runtime.
+type historyDocument struct {
+	post bool
+}
+
+type historyEntry struct {
+	doc   *historyDocument
+	url   *url.URL
+	state string
+}
+
 type history struct {
-	urls    []*url.URL
+	entries []historyEntry
 	current int
 }
 
-const maxHistory = 100
+func (h *history) active() historyEntry { return h.entries[h.current] }
 
-func (h *history) target(op string) (int, error) {
-	if len(h.urls) == 0 {
+func (h *history) target(delta int) (int, error) {
+	if len(h.entries) == 0 {
 		return 0, ErrNoHistory
 	}
-	if op == "reload" {
-		if h.urls[h.current] == nil {
+	if delta == 0 {
+		if h.active().doc.post {
 			return 0, ErrPostReplay
 		}
 		return h.current, nil
 	}
 	step := 1
-	if op == "back" {
+	if delta < 0 {
 		step = -1
 	}
-	for i := h.current + step; i >= 0 && i < len(h.urls); i += step {
-		if h.urls[i] != nil {
+	for i := h.current + step; i >= 0 && i < len(h.entries); i += step {
+		doc := h.entries[i].doc
+		if doc.post && doc != h.active().doc {
+			continue
+		}
+		delta -= step
+		if delta == 0 {
 			return i, nil
 		}
 	}
 	return 0, ErrNoHistory
 }
 
-// A negative index starts a new branch. Traversals and reloads update the
-// selected entry in place in case the server redirected to a new URL.
-func (h *history) commit(index int, resp *response) {
-	var u *url.URL
-	if resp.method == http.MethodGet {
-		u = resp.url
-	}
+func (h *history) put(index int, entry historyEntry) {
 	if index >= 0 {
-		h.urls[index] = u
+		h.entries[index] = entry
 		h.current = index
 		return
 	}
-	if h.current+1 < len(h.urls) {
-		h.urls = slices.Delete(h.urls, h.current+1, len(h.urls))
+	if h.current+1 < len(h.entries) {
+		h.entries = slices.Delete(h.entries, h.current+1, len(h.entries))
 	}
-	if len(h.urls) == maxHistory {
-		h.urls = slices.Delete(h.urls, 0, 1)
+	if len(h.entries) == maxHistory {
+		h.entries = slices.Delete(h.entries, 0, 1)
 	}
-	h.current = len(h.urls)
-	h.urls = append(h.urls, u)
+	h.current = len(h.entries)
+	h.entries = append(h.entries, entry)
+}
+
+// loaded stages the new document's history before its first script runs.
+// If loading fails, the previous page keeps its entries and forward branch.
+func (h history) loaded(index int, resp *response, traverse bool) history {
+	h.entries = slices.Clone(h.entries)
+	entry := historyEntry{doc: &historyDocument{post: resp.method == http.MethodPost}, url: resp.url}
+	if traverse && h.entries[index].url.String() == resp.url.String() {
+		entry = h.entries[index]
+	}
+	h.put(index, entry)
+	return h
+}
+
+func (p *page) updateHistory(raw, state string, replace bool) bool {
+	if len(raw) > 16384 || len(state) > 64<<10 {
+		return false
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.User != nil || u.Opaque != "" || !sameOrigin(u, p.url) {
+		return false
+	}
+	index := -1
+	if replace {
+		index = p.history.current
+	}
+	p.history.put(index, historyEntry{doc: p.history.active().doc, url: u, state: state})
+	p.url = u
+	return true
+}
+
+func traverse(delta int) *request {
+	return &request{traverse: true, delta: delta}
 }

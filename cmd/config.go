@@ -22,6 +22,11 @@ func (o *options) bind(f *pflag.FlagSet) {
 	f.StringVar(&o.Profile, "profile", "", "encrypted session file (requires DOMWISP_KEY)")
 	f.BoolVar(&o.AllowExternal, "allow-external", false, "allow navigation to external public HTTPS pages")
 	f.BoolVar(&o.AllowPost, "allow-post", false, "allow POST on the primary origin, including from scripts")
+	f.StringArrayVar(&o.Uploads.Directories, "upload-dir", nil, "allow local uploads from this directory (repeatable)")
+	f.BoolVar(&o.Uploads.AllowExternal, "allow-external-uploads", false, "allow upload sources on public HTTPS sites")
+	f.Int64Var(&o.Uploads.MaxSize, "upload-max-size", 0, "maximum combined file bytes per upload (default 10 MiB)")
+	f.StringVar(&o.JavaScript.Timers, "timers", "", "page timers: virtual (default) or real")
+	f.IntVar(&o.JavaScript.MaxConcurrentRequests, "max-concurrent-requests", 0, "parallel fetch and XHR requests (default 6)")
 	f.StringVar(&o.Browser.UserAgent, "user-agent", "", "HTTP and JavaScript user agent")
 	f.StringVar(&o.Browser.Platform, "platform", "", "navigator.platform")
 	f.StringVar(&o.Browser.Language, "language", "", "preferred language")
@@ -45,7 +50,10 @@ func readConfig(path string) (domwisp.Config, error) {
 }
 
 func (o *options) config(f *pflag.FlagSet, version string) (domwisp.Config, error) {
-	for _, name := range []string{"config", "allow-post", "allow-external", "user-agent", "platform", "language", "selectors", "snapshot-limit"} {
+	for _, name := range []string{
+		"config", "allow-post", "allow-external", "user-agent", "platform", "language", "selectors", "snapshot-limit",
+		"upload-dir", "allow-external-uploads", "upload-max-size", "timers", "max-concurrent-requests",
+	} {
 		key := "DOMWISP_" + strings.ToUpper(strings.ReplaceAll(name, "-", "_"))
 		if value, ok := os.LookupEnv(key); ok && !f.Changed(name) {
 			if err := f.Set(name, value); err != nil {
@@ -63,6 +71,21 @@ func (o *options) config(f *pflag.FlagSet, version string) (domwisp.Config, erro
 	}
 	if f.Changed("allow-external") {
 		cfg.AllowExternal = o.AllowExternal
+	}
+	if f.Changed("upload-dir") {
+		cfg.Uploads.Directories = o.Uploads.Directories
+	}
+	if f.Changed("allow-external-uploads") {
+		cfg.Uploads.AllowExternal = o.Uploads.AllowExternal
+	}
+	if f.Changed("upload-max-size") {
+		cfg.Uploads.MaxSize = o.Uploads.MaxSize
+	}
+	if f.Changed("timers") {
+		cfg.JavaScript.Timers = o.JavaScript.Timers
+	}
+	if f.Changed("max-concurrent-requests") {
+		cfg.JavaScript.MaxConcurrentRequests = o.JavaScript.MaxConcurrentRequests
 	}
 	if f.Changed("user-agent") {
 		cfg.Browser.UserAgent = o.Browser.UserAgent

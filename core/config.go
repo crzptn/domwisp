@@ -21,9 +21,27 @@ type Config struct {
 	Profile       string // optional encrypted cookies and localStorage for one user and origin
 	Key           []byte // 32 random bytes when Profile is set
 	Browser       BrowserConfig
+	JavaScript    JavaScriptConfig
 	Screen        Screen
 	Viewport      Viewport
 	Snapshot      SnapshotConfig
+	Uploads       UploadConfig
+}
+
+// JavaScriptConfig sets the session clock and limits concurrent page requests.
+// Timers defaults to "virtual". Use "real" to run timers between actions.
+type JavaScriptConfig struct {
+	Timers                string `json:"timers"`
+	MaxConcurrentRequests int    `json:"maxConcurrentRequests"` // Zero uses six.
+}
+
+// UploadConfig grants file access to explicit upload actions on the primary
+// origin. MaxSize limits the combined file bytes per selection or multipart
+// request. Zero uses 10 MiB.
+type UploadConfig struct {
+	Directories   []string `json:"directories"`
+	AllowExternal bool     `json:"allowExternal"`
+	MaxSize       int64    `json:"maxSize"`
 }
 
 // BrowserConfig sets the identity shared by HTTP requests and navigator.
@@ -118,6 +136,19 @@ func (b BrowserConfig) acceptLanguage() string {
 }
 
 func (cfg *Config) resolve() error {
+	js := &cfg.JavaScript
+	js.Timers = cmp.Or(js.Timers, "virtual")
+	if js.Timers != "virtual" && js.Timers != "real" {
+		return errors.New("javascript.timers must be virtual or real")
+	}
+	js.MaxConcurrentRequests = cmp.Or(js.MaxConcurrentRequests, 6)
+	if js.MaxConcurrentRequests < 1 || js.MaxConcurrentRequests > maxRequests {
+		return fmt.Errorf("javascript.maxConcurrentRequests must be 1 to %d", maxRequests)
+	}
+	cfg.Uploads.MaxSize = cmp.Or(cfg.Uploads.MaxSize, 10<<20)
+	if cfg.Uploads.MaxSize < 0 || cfg.Uploads.MaxSize > math.MaxInt-maxBody {
+		return errors.New("invalid uploads.maxSize")
+	}
 	if err := cfg.Browser.resolve(); err != nil {
 		return err
 	}

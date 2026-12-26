@@ -7,18 +7,29 @@ Object.assign(globalThis, {
   }),
   screen, matchMedia, MediaQueryList, devicePixelRatio: host.devicePixelRatio,
   innerWidth: host.width, innerHeight: host.height, outerWidth: host.width, outerHeight: host.height,
+  history, structuredClone, PopStateEvent, HashChangeEvent,
+  Blob, File, FileList, FormData, XMLHttpRequest, ProgressEvent,
   URL, URLSearchParams, origin: location.origin,
   localStorage: storage(false), sessionStorage: storage(true),
   console: {log: noop, debug: noop, warn: noop, error: noop, info: noop},
   addEventListener: EventTarget.prototype.addEventListener.bind(globalThis),
   removeEventListener: EventTarget.prototype.removeEventListener.bind(globalThis),
   dispatchEvent: EventTarget.prototype.dispatchEvent.bind(globalThis),
-  setTimeout, clearTimeout, fetch
+  queueMicrotask, setTimeout, clearTimeout, setInterval, clearInterval: clearTimeout,
+  requestAnimationFrame, cancelAnimationFrame: clearTimeout,
+  performance: {now: () => host.now()}, AbortController, AbortSignal, fetch
 })
 
-function dispatch(op, ref, arg) {
-  if (op === 'wait') return advanceTimer(arg)
+function dispatch(op, ref, arg, amount) {
+  if (op === 'task') {
+    if (!tasks.length) return false
+    tasks.shift()()
+    return true
+  }
+  if (op === 'popstate') return restoreHistory()
   const target = wrap(ref)
+  if (op === 'upload') return uploadFiles(target, arg)
+  if (op === 'scroll') return scrollAction(target || globalThis, arg, amount)
   if (target) target.focus()
   if (op === 'click') target.click()
   if (op === 'fill' || op === 'select') changed(target)
