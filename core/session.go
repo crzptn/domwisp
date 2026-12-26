@@ -35,18 +35,20 @@ type Config struct {
 	Key           []byte // 32 random bytes when Profile is set
 }
 
-// Action is one browser operation. Target a control by Ref or Selector.
+// Action is one browser operation. Target an element by Ref or Selector.
+// For query, Ref scopes the selector to descendants of that element.
 type Action struct {
-	Op       string `json:"op"`
-	URL      string `json:"url,omitempty"`
-	Ref      int    `json:"ref,omitempty"`
-	Selector string `json:"selector,omitempty"`
-	Offset   int    `json:"offset,omitempty"` // Snapshot start in Unicode code points.
-	Limit    int    `json:"limit,omitempty"`  // Snapshot length in code points. Zero uses the default.
-	Value    string `json:"value,omitempty"`
-	Key      string `json:"key,omitempty"`
-	MS       int    `json:"ms,omitempty"`
-	Timeout  int    `json:"timeout,omitempty"` // Virtual milliseconds for waitFor.
+	Op        string `json:"op"`
+	URL       string `json:"url,omitempty"`
+	Ref       int    `json:"ref,omitempty"`
+	Selector  string `json:"selector,omitempty"`
+	Selectors bool   `json:"selectors,omitempty"` // Include generated selectors in this response.
+	Offset    int    `json:"offset,omitempty"`    // Unicode code points for snapshot and html, elements for query.
+	Limit     int    `json:"limit,omitempty"`     // Zero uses the operation's default.
+	Value     string `json:"value,omitempty"`
+	Key       string `json:"key,omitempty"`
+	MS        int    `json:"ms,omitempty"`
+	Timeout   int    `json:"timeout,omitempty"` // Virtual milliseconds for waitFor.
 }
 
 // Session owns a single tab. Call Do serially.
@@ -131,12 +133,12 @@ func (s *Session) Open(ctx context.Context, url string) (Snapshot, error) {
 	return s.Do(ctx, Action{Op: "open", URL: url})
 }
 
-// Fill updates an editable control from the latest snapshot, firing input and change.
+// Fill updates an editable element and fires input and change events.
 func (s *Session) Fill(ctx context.Context, ref int, value string) (Snapshot, error) {
 	return s.Do(ctx, Action{Op: "fill", Ref: ref, Value: value})
 }
 
-// Click activates a control and follows any resulting navigation.
+// Click activates an element and follows any resulting navigation.
 func (s *Session) Click(ctx context.Context, ref int) (Snapshot, error) {
 	return s.Do(ctx, Action{Op: "click", Ref: ref})
 }
@@ -158,7 +160,8 @@ type turn struct {
 }
 
 // Snapshot reads the current page without triggering navigation.
-// Use [Session.Do] with Op "snapshot" to set Selector, Offset or Limit.
+// To include generated CSS selectors, use [Session.Do] with
+// Action{Op: "snapshot", Selectors: true}.
 func (s *Session) Snapshot(ctx context.Context) (Snapshot, error) {
 	return s.Do(ctx, Action{Op: "snapshot"})
 }
@@ -168,6 +171,16 @@ func (s *Session) Snapshot(ctx context.Context) (Snapshot, error) {
 func (s *Session) Do(ctx context.Context, a Action) (Snapshot, error) {
 	if s.closed {
 		return Snapshot{}, errors.New("session closed")
+	}
+	switch a.Op {
+	case "snapshot", "html", "query":
+		if err := ctx.Err(); err != nil {
+			return Snapshot{}, err
+		}
+		if s.page == nil {
+			return Snapshot{}, errors.New("open a page first")
+		}
+		return s.page.snapshot(a)
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
@@ -182,10 +195,7 @@ func (s *Session) Do(ctx context.Context, a Action) (Snapshot, error) {
 	if err != nil {
 		return Snapshot{}, err
 	}
-	if a.Op != "snapshot" {
-		a = Action{}
-	}
-	return s.page.snapshot(a)
+	return s.page.snapshot(Action{Selectors: a.Selectors})
 }
 
 func (t *turn) run(a Action) error {
@@ -217,12 +227,9 @@ func (t *turn) run(a Action) error {
 		next.browse = true
 	case "wait", "waitFor":
 		return t.wait(a)
-	case "snapshot", "click", "fill", "press", "select":
+	case "click", "fill", "press", "select":
 		if s.page == nil {
 			return errors.New("open a page first")
-		}
-		if a.Op == "snapshot" {
-			return nil
 		}
 		n, err := s.page.target(a)
 		if err != nil {

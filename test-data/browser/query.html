@@ -1,0 +1,13 @@
+<!doctype html>
+<span>Outside</span>
+<nav>
+  <span hidden>Hidden</span>
+  <span id="more">More</span>
+  <button>Save</button>
+</nav>
+<script>
+  document.getElementById('more').addEventListener('click', function () {
+    document.title = 'Opened'
+    this.remove()
+  })
+</script>

@@ -88,7 +88,7 @@ func (p *page) target(a Action) (*html.Node, error) {
 	if a.Op == "press" && a.Ref == 0 && a.Selector == "" {
 		return nil, nil
 	}
-	n := p.controls[a.Ref]
+	n := p.refs[a.Ref]
 	if a.Selector != "" {
 		if a.Ref != 0 {
 			return nil, errors.New("use either ref or selector")
@@ -106,14 +106,15 @@ func (p *page) target(a Action) (*html.Node, error) {
 			}
 		}
 	}
-	if n == nil || (a.Op != "snapshot" && disabled(n)) {
+	inspect := a.Op == "snapshot" || a.Op == "html" || a.Op == "query"
+	if n == nil || (!inspect && disabled(n)) {
 		return nil, ErrTarget
 	}
 	for node := n; node != nil; node = node.Parent {
 		if node == p.doc {
 			return n, nil
 		}
-		if hidden(node) || (a.Op == "snapshot" && node != n && privateContents(node)) {
+		if hidden(node) || (inspect && node != n && privateContents(node)) {
 			break
 		}
 	}

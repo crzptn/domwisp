@@ -1,0 +1,11 @@
+<!doctype html>
+<title>Sign in</title>
+<form method="post" action="/auth">
+  <input type="hidden" name="csrf" value="secretToken">
+  <label for="user">Username</label>
+  <input name="user" id="user">
+  <label>Password <input type="password" name="pass"></label>
+  <button name="action" value="login">Log in</button>
+</form>
+<p id="status"></p>
+<script src="/login.js"></script>

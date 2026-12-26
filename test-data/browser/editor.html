@@ -1,0 +1,14 @@
+<!doctype html>
+<div id="draft" aria-label="Reply"></div>
+<div id="locked" contenteditable="false"></div>
+<script>
+  const draft = document.getElementById('draft')
+  draft.contentEditable = 'true'
+  draft.oninput = () => document.title = 'Editing'
+  document.addEventListener('keydown', e => {
+    if (e.target === draft && e.ctrlKey && e.key === 'Enter') {
+      e.preventDefault()
+      document.title = draft.children.length ? 'Parsed HTML' : draft.textContent
+    }
+  })
+</script>

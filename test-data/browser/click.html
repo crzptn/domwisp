@@ -1,0 +1,7 @@
+<!doctype html>
+<div hidden><button id="hidden">Hidden</button></div>
+<button id="disabled" disabled>Disabled</button>
+<div id="custom">More</div>
+<script>
+  document.querySelector('#custom').addEventListener('click', () => document.title = 'Opened')
+</script>

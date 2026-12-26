@@ -13,8 +13,9 @@ make build
 ./build/domwisp worker --origin http://localhost:9090 --allow-post
 ```
 
-Send one JSON object per line. Start with `open`. Each response is a page
-snapshot with `url`, `status`, `title`, `text` and `controls`, or an `error`.
+Send one JSON object per line. Start with `open`. Most commands return a
+snapshot with `url`, `status`, `title`, `text` and `controls`. Failed commands
+return an `error`.
 The worker keeps the same session until you close its input with Ctrl+D.
 
 ## Navigation
@@ -41,10 +42,49 @@ Every command needs an `op`. The tables list the other fields.
 History holds up to 100 entries. Back and forward skip direct POST responses.
 Reload refuses to resubmit a POST.
 
+## Refs and selectors
+
+Controls, landmarks and query matches share the same numeric `ref` for each
+element. Refs stay valid while the element remains in the current document.
+After navigation or reload, use the refs from the new snapshot.
+
+Responses omit generated CSS selectors by default. Add `"selectors":true`
+to include them for one response. You can always send a CSS `selector` as input.
+
+```jsonl
+{"op":"open","url":"/"}
+{"op":"snapshot","selectors":true}
+{"op":"query","selector":"input","selectors":true}
+```
+
+| `op` | Required fields | Returns |
+| --- | --- | --- |
+| `query` | `selector` | Visible `matches` in document order. Add `ref` to search only inside that element. |
+| `html` | None | Filtered markup in `html`. Pass a `selector` or `ref` to include one element and its children. |
+
+On the playground, find the form in `landmarks`, then query its inputs.
+Replace 4 with the form's ref and 6 with the name input's ref from `matches`.
+
+```jsonl
+{"op":"query","ref":4,"selector":"input"}
+{"op":"fill","ref":6,"value":"Ada"}
+{"op":"snapshot","ref":4}
+{"op":"html","ref":4,"limit":500}
+```
+
+Both operations support `offset` and `limit`. For `query` these count elements
+(50 by default, up to 200). For `html` they count characters as described below.
+Inspection skips hidden elements, scripts, inline handlers, field values and
+editable contents. Visible page text can still contain personal information.
+
+In Go, use `session.Query(ctx, "input")`, `session.QueryWithin(ctx, formRef, "input")`
+or `session.HTML(ctx, "#composer")`. For generated selectors, use
+`session.Do(ctx, domwisp.Action{Op: "snapshot", Selectors: true})`.
+
 ## Reading long pages
 
 Use `offset` and `limit` to read part of the visible text. Add a CSS `selector`
-matching one element or a control `ref` to read only that element and its children.
+matching one element or a `ref` to read only that element and its children.
 
 ```jsonl
 {"op":"open","url":"/"}
@@ -60,17 +100,15 @@ Offsets start at zero and count Unicode code points. The default and maximum
 `limit` is 16,000. A zero limit uses the default. Domwisp reduces the returned
 limit if needed to fit 16,000 UTF-8 bytes without splitting a character.
 
-Pagination affects only `text`. Each page includes up to 200 controls from
-the selected scope. Reading a snapshot does not scroll or trigger lazy loading.
+Snapshot pagination affects only `text`. Each page includes up to 200 controls
+and 50 landmarks from the selected scope. Reading a snapshot does not scroll
+or trigger lazy loading.
 
 In Go, use `session.Do(ctx, domwisp.Action{Op: "snapshot", Selector: "#composer", Limit: 40})`.
 
 ## Forms and keyboard
 
-For a **target**, use either a numeric `ref` from the latest snapshot or a CSS
-`selector` matching one element. If Preview has ref 8, `{"op":"click","ref":8}`
-and `{"op":"click","selector":"#show"}` do the same thing. Refs change when
-you navigate or reload.
+For a **target**, use either a numeric `ref` or a CSS `selector` matching one element.
 
 | `op` | Required fields | Action |
 | --- | --- | --- |

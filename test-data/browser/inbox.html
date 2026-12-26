@@ -1,0 +1,18 @@
+<!doctype html>
+<title>Inbox</title>
+<p>When are you free?</p>
+<textarea aria-label="Reply"></textarea>
+<button>Send</button>
+<script>
+  const reply = document.querySelector('textarea')
+  if (sessionStorage.getItem('draft')) document.title = 'Draft'
+  if (!localStorage.auth) document.title = 'Signed out'
+  document.querySelector('button').onclick = async () => {
+    const res = await fetch('/messages', {
+      method: 'POST',
+      headers: {Authorization: 'Bearer ' + localStorage.getItem('auth'), 'Content-Type': 'application/json'},
+      body: JSON.stringify({reply: reply.value})
+    })
+    document.title = res.ok ? 'Sent' : 'Failed'
+  }
+</script>

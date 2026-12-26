@@ -11,6 +11,7 @@ type (
 	Session  = core.Session
 	Action   = core.Action
 	Snapshot = core.Snapshot
+	Element  = core.Element
 	Control  = core.Control
 	Option   = core.Option
 )

@@ -1,0 +1,9 @@
+<!doctype html>
+<script src="{{origin}}/x.js"></script>
+<script>
+  fetch('{{origin}}').catch(() => {})
+  fetch('/post', {method: 'POST'}).catch(() => {})
+</script>
+<a href="{{origin}}">Off site</a>
+<form method="post"><button>Send</button></form>
+<form method="post" action="{{origin}}"><button>Other</button></form>

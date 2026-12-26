@@ -49,7 +49,7 @@ type page struct {
 	dispatch goja.Callable
 	ids      map[*html.Node]int
 	nodes    map[int]*html.Node
-	controls map[int]*html.Node
+	refs     map[int]*html.Node
 	warnings []string
 
 	// Only set while executing a command.
@@ -62,7 +62,17 @@ func newPage(s *Session, doc *html.Node, r *response) *page {
 	vm := goja.New()
 	vm.SetParserOptions(parser.WithDisableSourceMaps)
 	vm.SetMaxCallStackSize(512)
-	return &page{s: s, doc: doc, url: r.url, status: r.status, vm: vm, ids: make(map[*html.Node]int), nodes: make(map[int]*html.Node)}
+	return &page{
+		s: s, doc: doc, url: r.url, status: r.status, vm: vm,
+		ids: make(map[*html.Node]int), nodes: make(map[int]*html.Node), refs: make(map[int]*html.Node),
+	}
+}
+
+// ref exposes a node to the caller. IDs used only by page scripts stay private.
+func (p *page) ref(n *html.Node) int {
+	id := p.id(n)
+	p.refs[id] = n
+	return id
 }
 
 func (p *page) id(n *html.Node) int {
