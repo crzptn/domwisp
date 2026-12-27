@@ -4,117 +4,151 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Domwisp playground</title>
-  <style>
-    body { max-width: 38rem; margin: 2rem auto; padding: 0 1rem; font: 1rem/1.5 system-ui }
-    label, #message-label { display: block; margin-top: .75rem }
-    input, select, button { font: inherit; padding: .25rem }
-    #message { min-height: 4rem; padding: .5rem; border: 1px solid #888; white-space: pre-wrap }
-    #preview { white-space: pre-wrap }
-  </style>
+  <link rel="stylesheet" href="/index.css">
 </head>
 <body>
-  <h1>Domwisp playground</h1>
-  <form id="composer">
-    <label for="name">Name</label>
-    <input id="name" type="text" autocomplete="off">
+  <header>
+    <svg width="32" height="32" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+      <rect width="32" height="32" rx="9" fill="#265ce6"/>
+      <path d="M6 12h13a3 3 0 1 0-3-3M9 16h14a3 3 0 1 1-3 3M6 20h7a3 3 0 1 1-3 3"
+            stroke="white" stroke-width="2" stroke-linecap="round"/>
+    </svg>
+    <h1>Domwisp <span>Playground</span></h1>
+  </header>
 
-    <label for="country">Country</label>
-    <select id="country">
-      <option value="CA">Canada</option>
-      <option value="US">United States</option>
-      <option value="JP">Japan</option>
-    </select>
+  <div class="panels">
+    <aside id="forms" aria-label="Forms and login">
+      <form id="composer">
+        <h2>Compose a message</h2>
+        <label for="name">Name</label>
+        <input id="name" type="text" autocomplete="off">
 
-    <label for="topic">Topic</label>
-    <select id="topic">
-      <option value="general">General</option>
-      <option value="support">Support</option>
-      <option value="archive" disabled>Archive</option>
-    </select>
-    <label><input id="notify" type="checkbox"> Notify me</label>
+        <div class="pair">
+          <label for="country">Country</label>
+          <select id="country">
+            <option value="CA">Canada</option>
+            <option value="US">United States</option>
+            <option value="JP">Japan</option>
+          </select>
 
-    <span id="message-label">Message</span>
-    <div id="message" role="textbox" aria-label="Message" aria-multiline="true" contenteditable="true"></div>
-    <p>In the editor, press Ctrl+Enter to preview or Escape to clear the message.</p>
-    <button id="show" type="submit">Preview</button>
-    <p id="preview" role="status"></p>
-  </form>
+          <label for="topic">Topic</label>
+          <select id="topic">
+            <option value="general">General</option>
+            <option value="support">Support</option>
+            <option value="archive" disabled>Archive</option>
+          </select>
+        </div>
+        <label><input id="notify" type="checkbox"> Notify me</label>
 
-  <h2>Delayed content</h2>
-  <button id="load">Load after 500 ms</button>
-  <div id="result" role="status"></div>
+        <span id="message-label">Message</span>
+        <div id="message" role="textbox" aria-label="Message" aria-multiline="true" contenteditable="true"></div>
+        <p>Ctrl+Enter to preview · Esc to clear</p>
+        <button id="show" type="submit">Preview</button>
+        <p id="preview" role="status"></p>
+      </form>
 
-  <h2>Login</h2>
-  <p>Use admin for both username and password.</p>
-  <a id="cookies" href="/login-with-cookies">Cookie login</a> ·
-  <a id="storage" href="/login-with-to-local-storage">localStorage login</a>
+      <section>
+        <h2>Login</h2>
+        <p>Use <code>admin</code> for both username and password.</p>
+        <a id="cookies" href="/login-with-cookies">Cookie login</a> ·
+        <a id="storage" href="/login-with-to-local-storage">localStorage login</a>
+      </section>
 
-  <section id="browser">
-    <h2>Browser settings</h2>
-    <p id="identity"></p>
-    <p id="display"></p>
-    <p id="media"></p>
-  </section>
+      <section id="multipart">
+        <h2>FormData</h2>
+        <form id="note-form" action="/multipart" method="post" enctype="multipart/form-data">
+          <label for="note">Note</label>
+          <input id="note" name="note" value="Hello">
+          <label><input type="checkbox" name="tag" value="draft" checked> Draft</label>
+          <label><input type="checkbox" name="tag" value="personal"> Personal</label>
+          <button id="inspect-data" type="button">Preview fields</button>
+          <button id="send-data" type="submit">Send with text attachment</button>
+        </form>
+        <p id="form-result" role="status">Sending requires POST permission.</p>
+      </section>
 
-  <section id="urls">
-    <h2>URL and query parameters</h2>
-    <label for="query">Search term</label>
-    <input id="query" type="text" value="Go + JavaScript">
-    <button id="build-url" type="button">Build link</button>
-    <p><a id="generated-link"></a></p>
-    <p id="decoded" role="status">Follow the generated link to see the decoded search term and tags.</p>
-  </section>
+      <section id="uploads">
+        <h2>File uploads</h2>
+        <form action="/multipart" method="post" enctype="multipart/form-data">
+          <label for="files">Attachments</label>
+          <input id="files" name="attachment" type="file" multiple>
+          <p id="selection" role="status">No files selected</p>
+          <button id="send-files" type="submit">Send attachments</button>
+        </form>
+      </section>
+    </aside>
 
-  <section id="routes">
-    <h2>History</h2>
-    <button id="push-state">Push inbox</button>
-    <button id="replace-state">Replace with drafts</button>
-    <button id="clone">Save a cloned draft</button>
-    <button id="history-back">Back</button>
-    <button id="history-forward">Forward</button>
-    <p id="route" role="status"></p>
-  </section>
+    <main id="feed">
+      <div class="feed-header">
+        <h2>Community feed</h2>
+        <span id="feed-status" role="status">3 items</span>
+      </div>
+      <ol id="items" tabindex="0" aria-label="Feed items"></ol>
+      <div class="feed-footer">
+        <p>Scroll to the bottom to load the next post.<br>
+          <code>#items</code> · <span id="feed-position"></span> · Try <code>"steps":5</code>
+        </p>
+        <button id="xhr">Load more</button>
+      </div>
+    </main>
 
-  <section id="multipart">
-    <h2>FormData</h2>
-    <form id="note-form" action="/multipart" method="post" enctype="multipart/form-data">
-      <label for="note">Note</label>
-      <input id="note" name="note" value="Hello">
-      <label><input type="checkbox" name="tag" value="draft" checked> Draft</label>
-      <label><input type="checkbox" name="tag" value="personal"> Personal</label>
-      <button id="inspect-data" type="button">Preview fields</button>
-      <button id="send-data" type="submit">Send with text attachment</button>
-    </form>
-    <p id="form-result" role="status">Sending requires POST permission.</p>
-  </section>
+    <aside id="tools" aria-label="Browser tools">
+      <section id="websocket">
+        <h2>WebSocket echo</h2>
+        <label for="ws-message">Message to echo</label>
+        <input id="ws-message" value="Hello from Domwisp" maxlength="200">
+        <button id="ws-send">Send over WebSocket</button>
+        <p id="ws-result" role="status">Ready to connect</p>
+      </section>
 
-  <section id="uploads">
-    <h2>File uploads</h2>
-    <form action="/multipart" method="post" enctype="multipart/form-data">
-      <label for="files">Attachments</label>
-      <input id="files" name="attachment" type="file" multiple>
-      <p id="selection" role="status">No files selected</p>
-      <button id="send-files" type="submit">Send attachments</button>
-    </form>
-  </section>
+      <section id="events">
+        <h2>Background work</h2>
+        <button id="clock">Run three ticks</button>
+        <p id="ticks" role="status">One tick every 250 ms</p>
+        <button id="parallel">Load three items</button>
+        <button id="abort">Cancel requests</button>
+        <p id="network" role="status">Two fetches and one XHR</p>
+      </section>
 
-  <section id="events">
-    <h2>Background work</h2>
-    <button id="clock">Run three ticks</button>
-    <p id="ticks" role="status">One tick every 250 ms</p>
-    <button id="parallel">Load three items</button>
-    <button id="abort">Cancel requests</button>
-    <p id="network" role="status">Two fetches and one XHR</p>
-  </section>
+      <section id="cdn">
+        <h2>CDN scripts</h2>
+        <button id="load-cdn">Format a date with Day.js</button>
+        <p id="cdn-result" role="status">Click to load Day.js from jsDelivr.</p>
+      </section>
 
-  <section id="feed">
-    <h2>XMLHttpRequest and scrolling</h2>
-    <p>Scroll down or click Load more to request the next item.</p>
-    <button id="xhr">Load more</button>
-    <ol id="items"></ol>
-    <p id="feed-status" role="status"></p>
-  </section>
+      <section>
+        <h2>Delayed content</h2>
+        <button id="load">Load after 500 ms</button>
+        <div id="result" role="status"></div>
+      </section>
 
+      <section id="routes">
+        <h2>History</h2>
+        <button id="push-state">Push inbox</button>
+        <button id="replace-state">Replace with drafts</button>
+        <button id="clone">Save a cloned draft</button>
+        <button id="history-back">Back</button>
+        <button id="history-forward">Forward</button>
+        <p id="route" role="status"></p>
+      </section>
+
+      <section id="urls">
+        <h2>URL and query parameters</h2>
+        <label for="query">Search term</label>
+        <input id="query" type="text" value="Go + JavaScript">
+        <button id="build-url" type="button">Build link</button>
+        <p><a id="generated-link"></a></p>
+        <p id="decoded" role="status">Follow the generated link to see the decoded search term and tags.</p>
+      </section>
+
+      <section id="browser">
+        <h2>Browser settings</h2>
+        <p id="identity"></p>
+        <p id="display"></p>
+        <p id="media"></p>
+      </section>
+    </aside>
+  </div>
   <script src="/index.js"></script>
 </body>
 </html>

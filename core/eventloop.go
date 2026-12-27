@@ -190,7 +190,7 @@ func (t *turn) waitEvents(duration time.Duration, match cascadia.Selector, backg
 				}
 				continue
 			}
-			if len(p.pending) > 0 && (!background || match != nil) {
+			if (len(p.pending) > 0 && (!background || match != nil)) || (match != nil && len(p.sockets) > 0) {
 				if err := t.receive(pageTimer{}, deadline); err != nil {
 					return err
 				}

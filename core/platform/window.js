@@ -8,6 +8,7 @@ Object.assign(globalThis, {
   screen, matchMedia, MediaQueryList, devicePixelRatio: host.devicePixelRatio,
   innerWidth: host.width, innerHeight: host.height, outerWidth: host.width, outerHeight: host.height,
   history, structuredClone, PopStateEvent, HashChangeEvent,
+  WebSocket, MessageEvent, CloseEvent,
   Blob, File, FileList, FormData, XMLHttpRequest, ProgressEvent,
   URL, URLSearchParams, origin: location.origin,
   localStorage: storage(false), sessionStorage: storage(true),
@@ -28,6 +29,7 @@ function dispatch(op, ref, arg, amount) {
   }
   if (op === 'popstate') return restoreHistory()
   const target = wrap(ref)
+  if (op === 'script') return target.dispatchEvent(new Event(arg))
   if (op === 'upload') return uploadFiles(target, arg)
   if (op === 'scroll') return scrollAction(target || globalThis, arg, amount)
   if (target) target.focus()

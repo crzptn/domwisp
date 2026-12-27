@@ -31,8 +31,9 @@ type Config struct {
 // JavaScriptConfig sets the session clock and limits concurrent page requests.
 // Timers defaults to "virtual". Use "real" to run timers between actions.
 type JavaScriptConfig struct {
-	Timers                string `json:"timers"`
-	MaxConcurrentRequests int    `json:"maxConcurrentRequests"` // Zero uses six.
+	ScriptOrigins         []string `json:"scriptOrigins"` // Additional HTTPS origins for classic scripts on the primary site.
+	Timers                string   `json:"timers"`
+	MaxConcurrentRequests int      `json:"maxConcurrentRequests"` // Zero uses six.
 }
 
 // UploadConfig grants file access to explicit upload actions on the primary

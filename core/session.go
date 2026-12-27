@@ -37,6 +37,7 @@ type Session struct {
 	uploads        uploadPolicy
 	allowPost      bool
 	client         *http.Client
+	scripts        scriptPolicy
 	external       http.RoundTripper
 	visits         map[string]*profile
 	profile        *profile
@@ -78,6 +79,9 @@ func New(cfg Config) (*Session, error) {
 		// Preserve the localhost origin and reject non-loopback DNS answers.
 		transport.DialContext = (&net.Dialer{Control: checkLoopback}).DialContext
 	}
+	if err := s.scripts.init(cfg.JavaScript.ScriptOrigins, transport); err != nil {
+		return nil, err
+	}
 	if cfg.AllowExternal {
 		s.external = externalTransport(transport)
 		s.visits = make(map[string]*profile)
@@ -109,6 +113,9 @@ func New(cfg Config) (*Session, error) {
 
 func (s *Session) release() {
 	s.uploads.close()
+	if s.scripts.client != nil {
+		s.scripts.client.CloseIdleConnections()
+	}
 	s.client.CloseIdleConnections()
 	if s.external != nil {
 		(&http.Client{Transport: s.external}).CloseIdleConnections()
@@ -249,6 +256,9 @@ func (t *turn) run(a Action) error {
 	case "click", "fill", "press", "select", "scroll", "upload":
 		if s.page == nil {
 			return errors.New("open a page first")
+		}
+		if a.Op == "scroll" {
+			return t.scroll(a)
 		}
 		n, err := s.page.target(a)
 		if err != nil {

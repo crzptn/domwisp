@@ -30,7 +30,7 @@ func compilePlatform() *goja.Program {
 	for _, file := range []string{
 		"events.js", "dom.js", "url.js", "location.js", "storage.js", "screen.js",
 		"timers.js", "formdata.js", "structured_clone.js", "history.js", "abort.js",
-		"fetch.js", "xhr.js", "keyboard.js", "scroll.js", "window.js",
+		"fetch.js", "xhr.js", "websocket.js", "keyboard.js", "scroll.js", "window.js",
 	} {
 		code, err := platform.ReadFile("platform/" + file)
 		if err != nil {
@@ -48,8 +48,12 @@ type page struct {
 	history          history
 	clock            pageClock
 	pending          map[int]pendingRequest
+	sockets          map[int]pageSocket
 	results          chan networkResult
 	requestID        int
+	startedScripts   map[*html.Node]bool
+	scriptQueue      []*html.Node
+	currentScript    *html.Node
 	s                *Session
 	doc              *html.Node
 	url              *url.URL
@@ -73,8 +77,10 @@ func newPage(s *Session, doc *html.Node, r *response) *page {
 	vm.SetParserOptions(parser.WithDisableSourceMaps)
 	vm.SetMaxCallStackSize(512)
 	p := &page{
-		clock:   pageClock{started: time.Now(), real: s.loop.real, timers: make(map[int]pageTimer)},
-		pending: make(map[int]pendingRequest), results: make(chan networkResult),
+		clock:          pageClock{started: time.Now(), real: s.loop.real, timers: make(map[int]pageTimer)},
+		startedScripts: make(map[*html.Node]bool),
+		sockets:        make(map[int]pageSocket),
+		pending:        make(map[int]pendingRequest), results: make(chan networkResult),
 		s: s, doc: doc, url: r.url, status: r.status, vm: vm,
 		ids: make(map[*html.Node]int), nodes: make(map[int]*html.Node), refs: make(map[int]*html.Node),
 	}
@@ -152,6 +158,12 @@ func (p *page) withTurn(t *turn, run func() error) error {
 		if steps >= 1000 {
 			return errors.New("page task limit reached")
 		}
+		if len(p.scriptQueue) > 0 {
+			script := p.scriptQueue[0]
+			p.scriptQueue = p.scriptQueue[1:]
+			err = p.runScript(script)
+			continue
+		}
 		var result goja.Value
 		result, err = p.dispatch(goja.Undefined(), p.vm.ToValue("task"))
 		if err != nil {
@@ -175,6 +187,19 @@ func (p *page) withTurn(t *turn, run func() error) error {
 
 func (p *page) run(t *turn, a Action) error {
 	return p.withTurn(t, func() error { return p.act(a) })
+}
+
+func (p *page) scrollStep(t *turn, ref int, a Action) (bool, error) {
+	var moved bool
+	err := p.withTurn(t, func() error {
+		v, err := p.dispatch(goja.Undefined(), p.vm.ToValue("scroll"), p.vm.ToValue(ref), p.vm.ToValue(a.Direction), p.vm.ToValue(a.Amount))
+		if err != nil {
+			return errors.New("JavaScript scroll failed")
+		}
+		moved = v.ToBoolean()
+		return nil
+	})
+	return moved, err
 }
 
 func (p *page) act(a Action) error {
@@ -220,19 +245,9 @@ func (p *page) act(a Action) error {
 		if !validKey(a.Key) {
 			return errors.New("invalid key or shortcut")
 		}
-	case "scroll":
-		if a.Amount < 0 {
-			return errors.New("scroll amount must be nonnegative")
-		}
-		switch a.Direction {
-		case "", "down", "up", "left", "right", "top", "bottom":
-			arg = a.Direction
-		default:
-			return errors.New("invalid scroll direction")
-		}
 	}
 	if p.next == nil && p.failure == nil {
-		_, err := p.dispatch(goja.Undefined(), p.vm.ToValue(a.Op), p.vm.ToValue(a.Ref), p.vm.ToValue(arg), p.vm.ToValue(a.Amount))
+		_, err := p.dispatch(goja.Undefined(), p.vm.ToValue(a.Op), p.vm.ToValue(a.Ref), p.vm.ToValue(arg))
 		if err != nil {
 			return errors.New("JavaScript event failed")
 		}
@@ -255,36 +270,8 @@ func (p *page) initialize() error {
 		if p.turn.ctx.Err() != nil {
 			return p.turn.ctx.Err()
 		}
-		if closest(node, "template") != nil {
-			continue
-		}
-		switch strings.ToLower(strings.TrimSpace(attr(node, "type"))) {
-		case "", "text/javascript", "application/javascript":
-		case "module":
-			p.warn("module scripts unsupported")
-			continue
-		default:
-			continue
-		}
-		code := textContent(node)
-		if has(node, "src") {
-			src, err := p.url.Parse(attr(node, "src"))
-			if err != nil {
-				p.warn("invalid script URL")
-				continue
-			}
-			resp, err := p.turn.load(get(src))
-			if err != nil || resp.status < 200 || resp.status >= 300 {
-				p.warn("external script blocked or unavailable")
-				continue
-			}
-			code = resp.body
-		}
-		if _, err := p.vm.RunScript("page.js", code); err != nil {
-			if p.turn.ctx.Err() != nil {
-				return p.turn.ctx.Err()
-			}
-			p.warn("page script failed")
+		if err := p.runScript(node); err != nil {
+			return err
 		}
 		if p.next != nil || p.failure != nil {
 			break
@@ -338,7 +325,8 @@ func (p *page) bindings() map[string]any {
 		"selectedIndex": func(id int) int {
 			return slices.IndexFunc(options(p.node(id)), func(o Option) bool { return o.Selected })
 		},
-		"create": func(tag string) int { return p.id(element(tag)) },
+		"currentScript": func() int { return p.id(p.currentScript) },
+		"create":        func(tag string) int { return p.id(element(tag)) },
 		"children": func(id int) []int {
 			ids := []int{}
 			for n := range p.node(id).ChildNodes() {
@@ -363,6 +351,7 @@ func (p *page) bindings() map[string]any {
 			} else {
 				n.AppendChild(c)
 			}
+			p.queueScript(c)
 		},
 		"remove": func(id int) {
 			n := p.node(id)
@@ -377,7 +366,13 @@ func (p *page) bindings() map[string]any {
 			}
 			return attr(n, k)
 		},
-		"set":     func(id int, k, v string) { set(p.node(id), k, v) },
+		"set": func(id int, k, v string) {
+			n := p.node(id)
+			set(n, k, v)
+			if k == "src" {
+				p.queueScript(n)
+			}
+		},
 		"unset":   func(id int, k string) { remove(p.node(id), k) },
 		"text":    func(id int) string { return textContent(p.node(id)) },
 		"setText": func(id int, text string) { replaceChildren(p.node(id), &html.Node{Type: html.TextNode, Data: text}) },
@@ -417,6 +412,18 @@ func (p *page) bindings() map[string]any {
 				}
 			}
 		},
+		"scrollContent": func(id int) int {
+			size := 0
+			visible(p.node(id), func(n *html.Node) {
+				switch n.Type {
+				case html.ElementNode:
+					size++
+				case html.TextNode:
+					size += len(strings.TrimSpace(n.Data))
+				}
+			})
+			return size
+		},
 		"scrolled":      func(x, y float64) { p.scrollX, p.scrollY = x, y },
 		"historyLength": func() int { return len(p.history.entries) },
 		"historyState":  func() string { return p.history.active().state },
@@ -449,13 +456,17 @@ func (p *page) bindings() map[string]any {
 				p.failure = err
 			}
 		},
-		"fetch":         p.scriptRequest,
-		"fetchAsync":    p.startRequest,
-		"cancelRequest": p.cancelRequest,
-		"setTimer":      p.setTimer,
-		"clearTimer":    func(id int) { delete(p.clock.timers, id) },
-		"now":           func() float64 { return float64(p.clock.now()) / float64(time.Millisecond) },
-		"packBytes":     func(buf goja.ArrayBuffer) string { return base64.StdEncoding.EncodeToString(buf.Bytes()) },
+		"fetch":          p.scriptRequest,
+		"openSocket":     p.openSocket,
+		"sendSocket":     p.sendSocket,
+		"closeSocket":    p.closeSocket,
+		"socketBuffered": p.socketBuffered,
+		"fetchAsync":     p.startRequest,
+		"cancelRequest":  p.cancelRequest,
+		"setTimer":       p.setTimer,
+		"clearTimer":     func(id int) { delete(p.clock.timers, id) },
+		"now":            func() float64 { return float64(p.clock.now()) / float64(time.Millisecond) },
+		"packBytes":      func(buf goja.ArrayBuffer) string { return base64.StdEncoding.EncodeToString(buf.Bytes()) },
 		"unpackBytes": func(data string) goja.ArrayBuffer {
 			buf, err := base64.StdEncoding.DecodeString(data)
 			if err != nil {

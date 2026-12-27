@@ -15,6 +15,7 @@ type request struct {
 	traverse                  bool
 	delta                     int
 	document                  bool
+	script                    bool
 	browse                    bool // explicit navigation by the caller
 	replace                   bool // location.replace
 	target                    *url.URL
@@ -63,9 +64,18 @@ func (t *turn) load(r *request) (*response, error) {
 
 func (t *turn) prepare(r *request) (*http.Client, *http.Request, error) {
 	s := t.session
-	client, err := t.clientFor(r.target, r.browse)
-	if err != nil {
-		return nil, nil, err
+	var client *http.Client
+	if r.script && t.page != nil && !sameOrigin(r.target, t.page.url) {
+		if !sameOrigin(t.page.url, s.origin) || !s.scripts.allows(r.target) {
+			return nil, nil, ErrOrigin
+		}
+		client = s.scripts.client
+	} else {
+		var err error
+		client, err = t.clientFor(r.target, r.browse)
+		if err != nil {
+			return nil, nil, err
+		}
 	}
 	switch r.method {
 	case "GET":

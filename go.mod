@@ -4,6 +4,7 @@ go 1.27.0
 
 require (
 	github.com/andybalholm/cascadia v1.3.5
+	github.com/coder/websocket v1.8.17
 	github.com/dop251/goja v0.0.0-20261217183848-33019b5bd0fd
 	github.com/nationallibraryofnorway/whatwg-url v0.9.2
 	github.com/spf13/cobra v1.10.2

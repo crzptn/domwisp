@@ -122,12 +122,63 @@ func TestScrollDispatch(t *testing.T) {
 	if err != nil || p.Title != "720" || p.Text != "Loaded" || p.ScrollY != 720 {
 		t.Fatalf("window scroll: %+v %v", p, err)
 	}
-	p = do(t, s, Action{Op: "scroll", Ref: first.Landmarks[0].Ref, Amount: 50})
-	if p.Text != "Feed 50" || p.ScrollY != 720 {
+	p = do(t, s, Action{Op: "scroll", Ref: first.Landmarks[0].Ref, Amount: 50, Steps: 3})
+	if p.Text != "Feed 150" || p.ScrollY != 720 {
 		t.Fatalf("element scroll: %+v", p)
 	}
 	p = do(t, s, Action{Op: "scroll", Direction: "up", Amount: 1000})
-	if p.Title != "0" || p.ScrollY != 0 || p.Text != "Feed 50" {
+	if p.Title != "0" || p.ScrollY != 0 || p.Text != "Feed 150" {
 		t.Fatalf("scroll to start: %+v", p)
+	}
+}
+
+func TestScrollStepsAwaitFeed(t *testing.T) {
+	var requests atomic.Int32
+	mux := http.NewServeMux()
+	mux.Handle("/", http.FileServer(http.Dir("test-data")))
+	mux.HandleFunc("/feed", func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		page := r.URL.Query().Get("page")
+		if page == "9" {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		io.WriteString(w, `{"item":"Feed item `+page+`"}`)
+	})
+	server := httptest.NewServer(mux)
+	t.Cleanup(server.Close)
+	s := start(t, Config{Origin: server.URL, Viewport: Viewport{Height: 500}})
+	do(t, s, Action{Op: "open", URL: "/"})
+
+	scroll := func(direction string, amount, steps int) Snapshot {
+		t.Helper()
+		return do(t, s, Action{Op: "scroll", Selector: "#items", Direction: direction, Amount: amount, Steps: steps})
+	}
+	if p := scroll("down", 499, 1); requests.Load() != 0 || strings.Count(p.Text, "Feed item ") != 3 {
+		t.Fatalf("partial scroll loaded more posts: %s", p.Text)
+	}
+	if p := scroll("down", 1, 1); requests.Load() != 1 || !strings.Contains(p.Text, "Feed item 4") {
+		t.Fatalf("reaching the bottom failed to load one post: %s", p.Text)
+	}
+	if p := scroll("down", 100, 1); requests.Load() != 1 || strings.Count(p.Text, "Feed item ") != 4 {
+		t.Fatalf("partial scroll into the next batch loaded more posts: %s", p.Text)
+	}
+	p := scroll("bottom", 0, 4)
+	if requests.Load() != 5 || !strings.Contains(p.Text, "Feed item 8") || p.ScrollY != 0 || p.PendingRequests != 0 {
+		t.Fatalf("feed after five loads: %+v", p)
+	}
+	before := do(t, s, Action{Op: "snapshot", Selector: "#items"})
+	scroll("bottom", 0, 5)
+	after := do(t, s, Action{Op: "snapshot", Selector: "#items"})
+	if requests.Load() != 6 || after.Text != before.Text {
+		t.Fatalf("empty response changed the feed or triggered another request: %d requests, %s", requests.Load(), after.Text)
+	}
+}
+
+func TestScrollStepsStopOnNavigation(t *testing.T) {
+	s, _ := openFixture(t, "scroll-navigation.html")
+	p := do(t, s, Action{Op: "scroll", Direction: "down", Amount: 100, Steps: 3})
+	if !strings.HasSuffix(p.URL, "/next") || p.ScrollY != 0 {
+		t.Fatalf("scroll continued on the new document: %+v", p)
 	}
 }

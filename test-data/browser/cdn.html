@@ -1,0 +1,20 @@
+<!doctype html>
+<p></p>
+<script src="https://cdn.app.example/lib.js"></script>
+<script>
+  const output = document.querySelector('p')
+  output.textContent = window.library || 'blocked'
+  function load(url, integrity = '') {
+    const script = document.createElement('script')
+    script.src = url
+    script.integrity = integrity
+    script.onload = () => { output.textContent += '|loaded' }
+    script.onerror = () => { output.textContent += '|blocked' }
+    document.head.appendChild(script)
+  }
+  load('https://cdn.app.example/more.js')
+  load('https://cdn.app.example/tampered.js', 'sha384-AAAA')
+  load('https://cdn.app.example/redirect')
+  load('https://other.example/lib.js')
+  fetch('https://cdn.app.example/private').catch(() => { document.title = 'fetch blocked' })
+</script>

@@ -114,30 +114,73 @@ byId('files').onchange = event => {
   byId('selection').textContent = names.join(', ') || 'No files selected'
 }
 
-let pageNumber = 0
-function loadItem() {
+const items = byId('items')
+const posts = [
+  ['Mina Park', 'Took the long way to the bakery this morning. Found a tiny bookshop in an old train station and came home with a field guide to birds.'],
+  ['Leo Costa', 'Last light over the hills. I tried drawing the view from my kitchen window with just a few shapes.'],
+  ['Sam Rivera', 'The neighborhood tool library is open on Saturdays again. I borrowed a drill, fixed a shelf and met two people on my street.'],
+  ['June Ellis', 'A pair of swifts moved into the eaves this week. They fly past my desk every few minutes.'],
+  ['Theo Kim', 'Finally got the first roll of film from my old camera developed. The best shot was the one I took by accident.'],
+  ['Ari Patel', 'The tomatoes have taken over the balcony. If you live near the park, bring a basket.'],
+  ['Noa Martin', 'Found the missing piece of our puzzle in the piano bench. Nobody here plays the piano.'],
+  ['Kai West', 'We planted a row of sunflowers by the bus stop last spring. The tallest one is just above the shelter now.'],
+  ['Aya Chen', 'The new footbridge opened this morning. I can finally bike to the lake without crossing the highway.']
+]
+function appendPost(label) {
+  const index = items.children.length % posts.length
+  const [name, text] = posts[index]
+  const item = document.createElement('li')
+  item.innerHTML = '<span class="avatar" aria-hidden="true"></span><div><strong></strong><small></small><p></p></div>'
+  item.querySelector('.avatar').textContent = name.split(' ').map(part => part[0]).join('')
+  item.querySelector('strong').textContent = name
+  item.querySelector('small').textContent = label
+  const body = item.querySelector('p')
+  body.textContent = text
+  if (index === 1) body.className = 'sunset'
+  items.appendChild(item)
+}
+for (let i = 1; i <= 3; i++) appendPost('Feed item ' + i)
+
+let lastY = 0
+function showPosition() {
+  const bottom = items.scrollHeight - items.clientHeight
+  byId('feed-position').textContent = Math.round(items.scrollTop) + ' / ' + bottom + ' px'
+  return bottom
+}
+showPosition()
+window.addEventListener('resize', showPosition)
+
+function loadItem(showNewest = false) {
   if (byId('xhr').disabled) return
   byId('xhr').disabled = true
   const request = new XMLHttpRequest()
-  request.open('GET', '/feed?page=' + (pageNumber + 1))
+  request.open('GET', '/feed?page=' + (items.children.length + 1))
   request.responseType = 'json'
   request.onload = () => {
-    byId('feed-status').textContent = 'HTTP ' + request.status + ' · Scroll Y ' + window.scrollY
+    const status = byId('feed-status')
+    if (request.status === 204 || (request.status === 200 && !request.response?.item)) {
+      status.textContent = 'No new posts'
+      return
+    }
+    status.textContent = 'HTTP ' + request.status
     if (request.status !== 200) return
-    const item = document.createElement('li')
-    item.textContent = request.response.item
-    byId('items').appendChild(item)
-    pageNumber++
+    appendPost(request.response.item)
+    status.textContent += ' · ' + items.children.length + ' items'
+    if (showNewest) {
+      items.scrollTop = items.scrollHeight
+      lastY = items.scrollTop
+    }
+    showPosition()
   }
   request.onerror = () => { byId('feed-status').textContent = 'Request failed' }
   request.onloadend = () => { byId('xhr').disabled = false }
   request.send()
 }
-byId('xhr').onclick = loadItem
-let lastY = 0
-window.addEventListener('scroll', () => {
-  if (window.scrollY > lastY) loadItem()
-  lastY = window.scrollY
+byId('xhr').onclick = () => loadItem(true)
+items.addEventListener('scroll', () => {
+  const bottom = showPosition()
+  if (items.scrollTop > lastY && Math.round(items.scrollTop) >= bottom) loadItem()
+  lastY = items.scrollTop
 })
 
 byId('clock').onclick = () => {
@@ -186,5 +229,41 @@ byId('parallel').onclick = async () => {
   } finally {
     byId('parallel').disabled = false
     byId('abort').onclick = null
+  }
+}
+
+byId('load-cdn').onclick = () => {
+  const result = byId('cdn-result')
+  const script = document.createElement('script')
+  script.src = 'https://cdn.jsdelivr.net/npm/dayjs@1.11.13/dayjs.min.js'
+  script.integrity = 'sha384-DpVxUeeBWjUvUV1czyIHJAjh+jYUZFu2lLakbdua5vbwOrBGi1UgaKCHjTC+x3Ky'
+  script.crossOrigin = 'anonymous'
+  script.onload = () => {
+    result.textContent = 'Day.js · ' + dayjs('2024-02-28').add(1, 'day').format('MMMM D, YYYY')
+  }
+  script.onerror = () => { result.textContent = 'Day.js unavailable. Check scriptOrigins and connectivity.' }
+  result.textContent = 'Loading Day.js…'
+  document.head.appendChild(script)
+}
+
+byId('ws-send').onclick = () => {
+  const result = byId('ws-result')
+  const message = byId('ws-message').value
+  byId('ws-send').disabled = true
+  result.textContent = 'Connecting…'
+  const socket = new WebSocket('/socket')
+  socket.onopen = () => socket.send(message)
+  socket.onmessage = event => {
+    result.innerHTML = '<span id="ws-echo"></span>'
+    byId('ws-echo').textContent = 'Echo · ' + event.data
+    socket.close(1000, 'done')
+  }
+  socket.onerror = () => { result.textContent = 'WebSocket connection failed' }
+  socket.onclose = event => {
+    byId('ws-send').disabled = false
+    const status = document.createElement('span')
+    status.id = 'ws-closed'
+    status.textContent = ' · Closed ' + event.code
+    result.appendChild(status)
   }
 }
