@@ -1,0 +1,14 @@
+<!doctype html>
+<base href="/assets/">
+<p></p>
+<button>Import</button>
+<script type="module" src="./entry.js"></script>
+<script type="module">
+  import * as state from '/lib/state.js'
+  document.querySelector('p').textContent += '|' + state.count
+  document.addEventListener('DOMContentLoaded', () => {
+    document.title = state.label()
+  })
+</script>
+<script nomodule>document.title = 'legacy'</script>
+<script src="/lib/classic.js"></script>

@@ -13,14 +13,14 @@ import (
 	"strings"
 	"time"
 
-	"github.com/dop251/goja"
+	"github.com/grafana/sobek"
 	"golang.org/x/net/http/httpguts"
 )
 
 const maxEventSources = 6
 
 type pageSource struct {
-	callback goja.Callable
+	callback sobek.Callable
 	cancel   context.CancelFunc
 }
 
@@ -28,8 +28,8 @@ type sourceEvent struct {
 	kind, name, data, lastID string
 }
 
-func (p *page) openSource(raw string, fn goja.Value) int {
-	callback, ok := goja.AssertFunction(fn)
+func (p *page) openSource(raw string, fn sobek.Value) int {
+	callback, ok := sobek.AssertFunction(fn)
 	u, err := url.Parse(raw)
 	if !ok || err != nil || len(p.sources) >= maxEventSources {
 		return 0
@@ -77,7 +77,7 @@ func (t *turn) sourceEvent(id int, event *sourceEvent) error {
 		p.closeSource(id)
 	}
 	return t.callback(func() error {
-		_, err := source.callback(goja.Undefined(), p.vm.ToValue(event.kind), p.vm.ToValue(event.name),
+		_, err := source.callback(sobek.Undefined(), p.vm.ToValue(event.kind), p.vm.ToValue(event.name),
 			p.vm.ToValue(event.data), p.vm.ToValue(event.lastID))
 		return err
 	})

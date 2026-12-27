@@ -1,7 +1,7 @@
 # Domwisp
 
 A lightweight browser for AI agents, written in pure Go. Read pages, run
-JavaScript with [Goja](https://github.com/dop251/goja), and fill forms
+JavaScript with [Sobek](https://github.com/grafana/sobek), and fill forms
 without Chromium.
 
 ## Install
@@ -80,7 +80,7 @@ them between commands. Add `"background":true` to an action to return while
 
 History keeps up to 100 entries. Back and forward preserve the live page for
 same-document entries and fetch other pages again. Domwisp skips POST replays.
-Pages support [approved CDN scripts](docs/doc.md#cdn-scripts),
+Pages support [ES modules](docs/doc.md#es-modules), [approved CDN scripts](docs/doc.md#cdn-scripts),
 [WebSockets](docs/doc.md#websockets), [EventSource](docs/doc.md#eventsource) and
 [XMLHttpRequest and FormData](docs/doc.md#requests-and-forms).
 

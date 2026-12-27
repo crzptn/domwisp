@@ -11,20 +11,20 @@ import (
 	"time"
 
 	"github.com/andybalholm/cascadia"
-	"github.com/dop251/goja"
-	"github.com/dop251/goja/parser"
+	"github.com/grafana/sobek"
+	"github.com/grafana/sobek/parser"
 	"golang.org/x/net/html"
 )
 
 //go:embed platform/*.js
 var platform embed.FS
 
-// Goja programs are immutable and reusable across isolated runtimes.
+// Sobek programs are immutable and reusable across isolated runtimes.
 var bindingsProgram = compilePlatform()
 
 // Load dependencies in order inside one closure. Page scripts can only see
 // the browser globals we install, never the host bridge or action dispatcher.
-func compilePlatform() *goja.Program {
+func compilePlatform() *sobek.Program {
 	var src strings.Builder
 	src.WriteString("(function (host, root, url) {\n")
 	for _, file := range []string{
@@ -40,7 +40,7 @@ func compilePlatform() *goja.Program {
 		src.WriteString("\n;\n")
 	}
 	src.WriteString("return dispatch\n})")
-	return goja.MustCompile("platform.js", src.String(), false)
+	return sobek.MustCompile("platform.js", src.String(), false)
 }
 
 type page struct {
@@ -52,6 +52,8 @@ type page struct {
 	sources          map[int]pageSource
 	results          chan networkResult
 	requestID        int
+	modules          map[string]*moduleFile
+	moduleURLs       map[sobek.ModuleRecord]*url.URL
 	startedScripts   map[*html.Node]bool
 	scriptQueue      []*html.Node
 	currentScript    *html.Node
@@ -59,8 +61,8 @@ type page struct {
 	doc              *html.Node
 	url              *url.URL
 	status           int
-	vm               *goja.Runtime
-	dispatch         goja.Callable
+	vm               *sobek.Runtime
+	dispatch         sobek.Callable
 	ids              map[*html.Node]int
 	nodes            map[int]*html.Node
 	refs             map[int]*html.Node
@@ -74,7 +76,7 @@ type page struct {
 }
 
 func newPage(s *Session, doc *html.Node, r *response) *page {
-	vm := goja.New()
+	vm := sobek.New()
 	vm.SetParserOptions(parser.WithDisableSourceMaps)
 	vm.SetMaxCallStackSize(512)
 	p := &page{
@@ -87,6 +89,7 @@ func newPage(s *Session, doc *html.Node, r *response) *page {
 		ids: make(map[*html.Node]int), nodes: make(map[int]*html.Node), refs: make(map[int]*html.Node),
 	}
 	vm.SetTimeSource(func() time.Time { return p.clock.started.Add(p.clock.now()) })
+	p.initModules()
 	return p
 }
 
@@ -129,9 +132,9 @@ func (p *page) withTurn(t *turn, run func() error) error {
 	p.turn, p.next, p.failure = t, nil, nil
 	defer func() { p.turn = nil }()
 	// Surface asynchronous script failures without exposing rejection data.
-	unhandled := make(map[*goja.Promise]bool)
-	p.vm.SetPromiseRejectionTracker(func(promise *goja.Promise, op goja.PromiseRejectionOperation) {
-		if op == goja.PromiseRejectionReject {
+	unhandled := make(map[*sobek.Promise]bool)
+	p.vm.SetPromiseRejectionTracker(func(promise *sobek.Promise, op sobek.PromiseRejectionOperation) {
+		if op == sobek.PromiseRejectionReject {
 			unhandled[promise] = true
 		} else {
 			delete(unhandled, promise)
@@ -155,7 +158,7 @@ func (p *page) withTurn(t *turn, run func() error) error {
 		}
 	}()
 	err := run()
-	// Return through Goja between tasks so promise callbacks run first.
+	// Return through Sobek between tasks so promise callbacks run first.
 	for steps := 0; err == nil && t.ctx.Err() == nil && p.dispatch != nil && p.next == nil && p.failure == nil; steps++ {
 		if steps >= 1000 {
 			return errors.New("page task limit reached")
@@ -166,8 +169,8 @@ func (p *page) withTurn(t *turn, run func() error) error {
 			err = p.runScript(script)
 			continue
 		}
-		var result goja.Value
-		result, err = p.dispatch(goja.Undefined(), p.vm.ToValue("task"))
+		var result sobek.Value
+		result, err = p.dispatch(sobek.Undefined(), p.vm.ToValue("task"))
 		if err != nil {
 			err = errors.New("JavaScript task failed")
 			break
@@ -194,7 +197,7 @@ func (p *page) run(t *turn, a Action) error {
 func (p *page) scrollStep(t *turn, ref int, a Action) (bool, error) {
 	var moved bool
 	err := p.withTurn(t, func() error {
-		v, err := p.dispatch(goja.Undefined(), p.vm.ToValue("scroll"), p.vm.ToValue(ref), p.vm.ToValue(a.Direction), p.vm.ToValue(a.Amount))
+		v, err := p.dispatch(sobek.Undefined(), p.vm.ToValue("scroll"), p.vm.ToValue(ref), p.vm.ToValue(a.Direction), p.vm.ToValue(a.Amount))
 		if err != nil {
 			return errors.New("JavaScript scroll failed")
 		}
@@ -249,7 +252,7 @@ func (p *page) act(a Action) error {
 		}
 	}
 	if p.next == nil && p.failure == nil {
-		_, err := p.dispatch(goja.Undefined(), p.vm.ToValue(a.Op), p.vm.ToValue(a.Ref), p.vm.ToValue(arg))
+		_, err := p.dispatch(sobek.Undefined(), p.vm.ToValue(a.Op), p.vm.ToValue(a.Ref), p.vm.ToValue(arg))
 		if err != nil {
 			return errors.New("JavaScript event failed")
 		}
@@ -262,13 +265,18 @@ func (p *page) initialize() error {
 	if err != nil {
 		return errors.New("cannot compile DOM bindings")
 	}
-	init, _ := goja.AssertFunction(factory)
-	v, err := init(goja.Undefined(), p.vm.ToValue(p.bindings()), p.vm.ToValue(p.id(p.doc)), p.vm.ToValue(p.url.String()))
+	init, _ := sobek.AssertFunction(factory)
+	v, err := init(sobek.Undefined(), p.vm.ToValue(p.bindings()), p.vm.ToValue(p.id(p.doc)), p.vm.ToValue(p.url.String()))
 	if err != nil {
 		return errors.New("cannot initialize DOM bindings")
 	}
-	p.dispatch, _ = goja.AssertFunction(v)
+	p.dispatch, _ = sobek.AssertFunction(v)
+	var deferred []*html.Node
 	for _, node := range cascadia.QueryAll(p.doc, cascadia.MustCompile("script")) {
+		if !has(node, "async") && (isModule(node) || (has(node, "defer") && has(node, "src"))) {
+			deferred = append(deferred, node)
+			continue
+		}
 		if p.turn.ctx.Err() != nil {
 			return p.turn.ctx.Err()
 		}
@@ -276,7 +284,18 @@ func (p *page) initialize() error {
 			return err
 		}
 		if p.next != nil || p.failure != nil {
-			break
+			return nil
+		}
+	}
+	if _, err := p.dispatch(sobek.Undefined(), p.vm.ToValue("interactive")); err != nil {
+		return errors.New("cannot set document ready state")
+	}
+	for _, node := range deferred {
+		if err := p.runScript(node); err != nil {
+			return err
+		}
+		if p.next != nil || p.failure != nil {
+			return nil
 		}
 	}
 	return nil
@@ -470,15 +489,15 @@ func (p *page) bindings() map[string]any {
 		"setTimer":       p.setTimer,
 		"clearTimer":     func(id int) { delete(p.clock.timers, id) },
 		"now":            func() float64 { return float64(p.clock.now()) / float64(time.Millisecond) },
-		"packBytes":      func(buf goja.ArrayBuffer) string { return base64.StdEncoding.EncodeToString(buf.Bytes()) },
-		"unpackBytes": func(data string) goja.ArrayBuffer {
+		"packBytes":      func(buf sobek.ArrayBuffer) string { return base64.StdEncoding.EncodeToString(buf.Bytes()) },
+		"unpackBytes": func(data string) sobek.ArrayBuffer {
 			buf, err := base64.StdEncoding.DecodeString(data)
 			if err != nil {
 				panic(p.vm.NewTypeError("invalid buffer"))
 			}
 			return p.vm.NewArrayBuffer(buf)
 		},
-		"encodeText": func(text string) goja.ArrayBuffer { return p.vm.NewArrayBuffer([]byte(text)) },
+		"encodeText": func(text string) sobek.ArrayBuffer { return p.vm.NewArrayBuffer([]byte(text)) },
 		"decodeText": func(data []byte) string { return string(data) },
 		"clearFiles": func(id int) { delete(p.files, p.node(id)) },
 		"formFields": func(form, button int) []formField {

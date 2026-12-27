@@ -43,7 +43,7 @@ type Action struct {
 	Steps          int          `json:"steps,omitempty"` // Scroll repetitions. Zero defaults to one.
 	MS             int          `json:"ms,omitempty"`
 	Timeout        int          `json:"timeout,omitempty"`    // Milliseconds for waitFor.
-	Background     bool         `json:"background,omitempty"` // Return without waiting for pending fetch and XHR requests.
+	Background     bool         `json:"background,omitempty"` // Return without waiting for fetch, XHR or dynamic imports.
 }
 
 type actionFields Action

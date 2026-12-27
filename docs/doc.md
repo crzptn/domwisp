@@ -106,7 +106,7 @@ stays in sync with its query string. Existing origin and POST rules apply to
 
 ### CDN scripts
 
-Classic scripts from the page's origin work by default. To let the primary
+Classic scripts and ES modules from the page's origin work by default. To let the primary
 site load scripts from a CDN, repeat `--script-origin https://cdn.jsdelivr.net`
 for each trusted origin, or set the list in your config.
 
@@ -126,7 +126,6 @@ This permission is independent of `--allow-external`, fetch and XHR.
 
 Domwisp runs classic `<script src>` tags and scripts added with `appendChild`.
 It checks `integrity` hashes using SHA-256, SHA-384 or SHA-512 when provided.
-ES modules remain unsupported.
 
 The playground loads a pinned Day.js script on demand. Use the example config
 and an internet connection. The last command should show “Day.js · February 29, 2024”.
@@ -135,6 +134,35 @@ and an internet connection. The last command should show “Day.js · February 2
 {"op":"open","url":"/"}
 {"op":"click","selector":"#load-cdn"}
 {"op":"snapshot","selector":"#cdn-result"}
+```
+
+### ES modules
+
+Domwisp runs inline and external `<script type="module">` tags. Modules
+support named and default exports, re-exports, dynamic `import()`, top-level
+`await` and `import.meta.url`. Each document shares one instance per module
+URL. By default, module scripts run after regular scripts and before
+`DOMContentLoaded`. Domwisp skips classic scripts marked `nomodule`.
+
+Use relative paths such as `./counter.js`, root paths or full URLs. Relative
+imports use the importing script's final URL after redirects. Inline modules
+use the document base URL. Each dependency must have a JavaScript MIME type
+and come from the page's origin or an [approved CDN](#cdn-scripts).
+Static dependencies load during linking. Dynamic `import()` downloads share
+the request queue with fetch and XHR and count toward `pendingRequests`.
+Bare package names, import maps and Node APIs are unsupported. Sobek's
+experimental module support also has gaps, including async generators and
+some destructured exports.
+
+The playground reads a counter with a static import. Each click dynamically
+imports a function that updates the same counter. The snapshots show 0 and 2.
+
+```jsonl
+{"op":"open","url":"/"}
+{"op":"snapshot","selector":"#module-result"}
+{"op":"click","selector":"#module-step"}
+{"op":"click","selector":"#module-step"}
+{"op":"snapshot","selector":"#module-result"}
 ```
 
 ### WebSockets

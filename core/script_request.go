@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/dop251/goja"
+	"github.com/grafana/sobek"
 )
 
 type scriptBody struct {
@@ -75,9 +75,7 @@ func (p *page) scriptResponse(resp *response, err error, binary bool, sent int) 
 
 type pendingRequest struct {
 	cancel   context.CancelFunc
-	callback goja.Callable
-	binary   bool
-	sent     int
+	callback func(*response, error) error
 	budget   *requestBudget
 }
 
@@ -89,14 +87,26 @@ type networkResult struct {
 	err      error
 }
 
-func (p *page) startRequest(raw, method string, headers map[string]string, body scriptBody, timeout int, binary bool, fn goja.Value) int {
-	callback, ok := goja.AssertFunction(fn)
-	if !ok || len(p.pending) >= maxRequests {
-		p.warn("request limit exceeded")
+func (p *page) startRequest(raw, method string, headers map[string]string, body scriptBody, timeout int, binary bool, fn sobek.Value) int {
+	callback, ok := sobek.AssertFunction(fn)
+	if !ok {
 		return 0
 	}
 	r := p.buildRequest(raw, method, headers, body, timeout)
 	if r == nil {
+		return 0
+	}
+	sent := len(r.body)
+	return p.startAsync(r, func(resp *response, err error) error {
+		value := p.scriptResponse(resp, err, binary, sent)
+		_, err = callback(sobek.Undefined(), p.vm.ToValue(value))
+		return err
+	})
+}
+
+func (p *page) startAsync(r *request, callback func(*response, error) error) int {
+	if len(p.pending) >= maxRequests {
+		p.warn("request limit exceeded")
 		return 0
 	}
 	client, req, err := p.turn.prepare(r)
@@ -109,9 +119,10 @@ func (p *page) startRequest(raw, method string, headers map[string]string, body 
 	p.requestID++
 	id := p.requestID
 	p.pending[id] = pendingRequest{
-		cancel: cancel, callback: callback, binary: binary, sent: len(r.body), budget: p.turn.requestBudget,
+		cancel: cancel, callback: callback, budget: p.turn.requestBudget,
 	}
 	results := p.results
+	ready := r.moduleReady
 	limit := r.timeout
 	if limit == 0 {
 		limit = 30 * time.Second
@@ -126,6 +137,9 @@ func (p *page) startRequest(raw, method string, headers map[string]string, body 
 			<-loop.slots
 		case <-deadline.Done():
 			result.err = deadline.Err()
+		}
+		if ready != nil {
+			ready <- result
 		}
 		select {
 		case results <- result:
@@ -172,8 +186,6 @@ func (t *turn) complete(result networkResult) error {
 	t.requestBudget = req.budget
 	defer func() { t.requestBudget = previous }()
 	return t.callback(func() error {
-		value := p.scriptResponse(result.response, result.err, req.binary, req.sent)
-		_, err := req.callback(goja.Undefined(), p.vm.ToValue(value))
-		return err
+		return req.callback(result.response, result.err)
 	})
 }

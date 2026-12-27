@@ -83,6 +83,8 @@ class LoginHandler(BaseHTTPRequestHandler):
             self.send_body(INDEX.read_bytes())
         elif self.route == "/index.js":
             self.send_body(INDEX.with_suffix(".js").read_bytes(), content_type="text/javascript")
+        elif self.route in ("/modules/counter.js", "/modules/step.js"):
+            self.send_body((INDEX.parent / self.route[1:]).read_bytes(), content_type="text/javascript")
         elif self.route == "/index.css":
             self.send_body(INDEX.with_suffix(".css").read_bytes(), content_type="text/css")
         elif self.route == "/socket":

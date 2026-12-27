@@ -169,7 +169,7 @@ func (s *Session) Snapshot(ctx context.Context) (Snapshot, error) {
 }
 
 // Do returns the page after one action. By default, navigation and interaction
-// wait for outstanding fetch and XHR callbacks. Set [Action.Background] to
+// wait for fetch, XHR and dynamic import callbacks. Set [Action.Background] to
 // inspect a page while its requests are in flight.
 //
 // A failed action may have reached the server. Check its effect before retrying a write.

@@ -3,7 +3,7 @@ package core
 import (
 	"time"
 
-	"github.com/dop251/goja"
+	"github.com/grafana/sobek"
 )
 
 type pageClock struct {
@@ -17,7 +17,7 @@ type pageClock struct {
 type pageTimer struct {
 	id           int
 	at, interval time.Duration
-	callback     goja.Callable
+	callback     sobek.Callable
 }
 
 func (c *pageClock) now() time.Duration {
@@ -27,8 +27,8 @@ func (c *pageClock) now() time.Duration {
 	return c.virtual
 }
 
-func (p *page) setTimer(fn goja.Value, ms int64, repeat bool) int {
-	run, ok := goja.AssertFunction(fn)
+func (p *page) setTimer(fn sobek.Value, ms int64, repeat bool) int {
+	run, ok := sobek.AssertFunction(fn)
 	if !ok || len(p.clock.timers) >= 4096 {
 		panic(p.vm.NewTypeError("invalid callback or too many timers"))
 	}
@@ -76,7 +76,7 @@ func (t *turn) fire(timer pageTimer) error {
 		c.timers[timer.id] = timer
 	}
 	return t.callback(func() error {
-		_, err := timer.callback(goja.Undefined())
+		_, err := timer.callback(sobek.Undefined())
 		return err
 	})
 }

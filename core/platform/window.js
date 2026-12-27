@@ -28,6 +28,10 @@ function dispatch(op, ref, arg, amount) {
     return true
   }
   if (op === 'popstate') return restoreHistory()
+  if (op === 'interactive') {
+    document.readyState = 'interactive'
+    return
+  }
   const target = wrap(ref)
   if (op === 'script') return target.dispatchEvent(new Event(arg))
   if (op === 'upload') return uploadFiles(target, arg)
@@ -37,7 +41,6 @@ function dispatch(op, ref, arg, amount) {
   if (op === 'fill' || op === 'select') changed(target)
   if (op === 'press') press(arg)
   if (op === 'open') {
-    document.readyState = 'interactive'
     document.dispatchEvent(new Event('DOMContentLoaded'))
     document.readyState = 'complete'
     dispatchEvent(new Event('load'))

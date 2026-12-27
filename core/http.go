@@ -16,6 +16,7 @@ type request struct {
 	delta                     int
 	document                  bool
 	script                    bool
+	moduleReady               chan networkResult
 	browse                    bool // explicit navigation by the caller
 	replace                   bool // location.replace
 	target                    *url.URL

@@ -141,6 +141,12 @@
         <p id="cdn-result" role="status">Click to load Day.js from jsDelivr.</p>
       </section>
 
+      <section id="modules">
+        <h2 class="text-[17px] font-semibold tracking-tight">ES modules</h2>
+        <button id="module-step">Import and increment</button>
+        <p id="module-result" role="status">Waiting for the counter module</p>
+      </section>
+
       <section>
         <h2 class="text-[17px] font-semibold tracking-tight">Delayed content</h2>
         <button id="load">Load after 500 ms</button>
@@ -219,5 +225,20 @@
     </aside>
   </div>
   <script src="/index.js"></script>
+  <script type="module">
+    import {count} from './modules/counter.js'
+
+    const output = document.getElementById('module-result')
+    output.textContent = 'Static import · Count ' + count
+    document.getElementById('module-step').onclick = async () => {
+      try {
+        const {default: increment} = await import('./modules/step.js')
+        increment()
+        output.textContent = 'Dynamic import · Count ' + count
+      } catch {
+        output.textContent = 'Could not import the increment function'
+      }
+    }
+  </script>
 </body>
 </html>

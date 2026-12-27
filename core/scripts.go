@@ -6,12 +6,13 @@ import (
 	"crypto/sha512"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
 
 	"github.com/andybalholm/cascadia"
-	"github.com/dop251/goja"
+	"github.com/grafana/sobek"
 	"golang.org/x/net/html"
 )
 
@@ -91,41 +92,51 @@ func scriptIntegrity(code, integrity string) bool {
 	return false
 }
 
-func (p *page) scriptSource(node *html.Node) (string, bool) {
-	base := p.url
+func (p *page) scriptBase() *url.URL {
 	if el := cascadia.Query(p.doc, cascadia.MustCompile("base[href]")); el != nil {
-		if u, err := base.Parse(attr(el, "href")); err == nil {
-			base = u
+		if u, err := p.url.Parse(attr(el, "href")); err == nil {
+			return u
 		}
 	}
-	raw := strings.TrimSpace(attr(node, "src"))
-	src, err := base.Parse(raw)
-	if err != nil || raw == "" {
-		p.warn("invalid script URL")
-		return "", false
-	}
+	return p.url
+}
+
+func (p *page) fetchScript(src *url.URL, module bool) (*response, error) {
 	resp, err := p.turn.load(&request{target: src, method: "GET", script: true})
-	if err != nil || resp.status < 200 || resp.status >= 300 {
-		p.warn("external script blocked or unavailable")
-		return "", false
+	return p.checkScript(src, module, resp, err)
+}
+
+func (p *page) checkScript(src *url.URL, module bool, resp *response, err error) (*response, error) {
+	if module && err != nil {
+		if p.turn.requests > maxRequests {
+			return nil, errors.New("module request limit exceeded")
+		}
+		if errors.Is(err, ErrOrigin) {
+			return nil, errors.New("module origin blocked")
+		}
 	}
-	if !sameOrigin(src, p.url) || strings.EqualFold(resp.headers.Get("X-Content-Type-Options"), "nosniff") {
+	if module && resp != nil && (resp.status < 200 || resp.status >= 300) {
+		return nil, fmt.Errorf("module request returned HTTP %d", resp.status)
+	}
+	if err != nil || resp.status < 200 || resp.status >= 300 {
+		return nil, errors.New("external script blocked or unavailable")
+	}
+	if module || !sameOrigin(src, p.url) || strings.EqualFold(resp.headers.Get("X-Content-Type-Options"), "nosniff") {
 		switch resp.mediaType {
 		case "application/javascript", "text/javascript", "application/ecmascript", "text/ecmascript", "application/x-javascript":
 		default:
-			p.warn("invalid script content type")
-			return "", false
+			return nil, errors.New("invalid script content type")
 		}
 	}
-	if !scriptIntegrity(resp.body, attr(node, "integrity")) {
-		p.warn("script integrity mismatch")
-		return "", false
-	}
-	return resp.body, true
+	return resp, nil
+}
+
+func isModule(n *html.Node) bool {
+	return strings.EqualFold(strings.TrimSpace(attr(n, "type")), "module")
 }
 
 func (p *page) queueScript(n *html.Node) {
-	if n.Data == "script" && has(n, "src") && !p.startedScripts[n] && closest(n, "html") != nil {
+	if n.Data == "script" && (has(n, "src") || isModule(n)) && !p.startedScripts[n] && closest(n, "html") != nil {
 		p.scriptQueue = append(p.scriptQueue, n)
 	}
 }
@@ -136,40 +147,79 @@ func (p *page) runScript(node *html.Node) error {
 	}
 	switch strings.ToLower(strings.TrimSpace(attr(node, "type"))) {
 	case "", "text/javascript", "application/javascript", "text/ecmascript", "application/ecmascript":
+		if has(node, "nomodule") {
+			return nil
+		}
 	case "module":
-		p.warn("module scripts unsupported")
-		return nil
 	default:
 		return nil
 	}
 	p.startedScripts[node] = true
-	code, loaded := textContent(node), true
-	external := has(node, "src")
-	if external {
-		code, loaded = p.scriptSource(node)
+	err := p.executeScript(node)
+	if ctxErr := p.turn.ctx.Err(); ctxErr != nil {
+		return ctxErr
 	}
-	if err := p.turn.ctx.Err(); err != nil {
-		return err
+	if err != nil {
+		p.warn(err.Error())
 	}
-	if loaded {
-		p.currentScript = node
-		_, err := p.vm.RunScript("page.js", code)
-		p.currentScript = nil
-		if err != nil {
-			p.warn("page script failed")
-		}
-	}
-	if err := p.turn.ctx.Err(); err != nil {
-		return err
-	}
-	if external {
+	if has(node, "src") || (isModule(node) && err != nil) {
 		event := "load"
-		if !loaded {
+		if err != nil {
 			event = "error"
 		}
-		if _, err := p.dispatch(goja.Undefined(), p.vm.ToValue("script"), p.vm.ToValue(p.id(node)), p.vm.ToValue(event)); err != nil {
+		if _, err := p.dispatch(sobek.Undefined(), p.vm.ToValue("script"), p.vm.ToValue(p.id(node)), p.vm.ToValue(event)); err != nil {
 			p.warn("script event handler failed")
 		}
 	}
 	return p.turn.ctx.Err()
+}
+
+func (p *page) executeScript(node *html.Node) error {
+	src := p.scriptBase()
+	external := has(node, "src")
+	if external {
+		raw := strings.TrimSpace(attr(node, "src"))
+		u, err := src.Parse(raw)
+		if err != nil || raw == "" {
+			return errors.New("invalid script URL")
+		}
+		src = u
+	}
+	if isModule(node) {
+		var record sobek.ModuleRecord
+		var err error
+		if external {
+			record, err = p.loadModule(src, attr(node, "integrity"))
+		} else {
+			record, err = p.parseModule(src, textContent(node))
+		}
+		if err != nil {
+			return err
+		}
+		if err := linkModule(record); err != nil {
+			return err
+		}
+		if result := record.Evaluate(p.vm); result == nil || result.State() == sobek.PromiseStateRejected {
+			return errors.New("module evaluation failed")
+		}
+		return nil
+	}
+	code := textContent(node)
+	if external {
+		resp, err := p.fetchScript(src, false)
+		if err != nil {
+			return err
+		}
+		if !scriptIntegrity(resp.body, attr(node, "integrity")) {
+			return errors.New("script integrity mismatch")
+		}
+		src, code = resp.url, resp.body
+	}
+	p.currentScript = node
+	_, err := p.vm.RunScript(src.String(), code)
+	p.currentScript = nil
+	if err != nil {
+		p.warn("page script failed")
+	}
+	return nil
 }

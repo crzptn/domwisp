@@ -9,7 +9,7 @@ import (
 	"github.com/andybalholm/cascadia"
 )
 
-// Only the session loop enters Goja or touches the DOM. HTTP workers return
+// Only the session loop enters Sobek or touches the DOM. HTTP workers return
 // plain data to the document that started the request.
 type eventLoop struct {
 	ctx      context.Context

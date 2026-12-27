@@ -11,13 +11,13 @@ import (
 	"unicode/utf8"
 
 	"github.com/coder/websocket"
-	"github.com/dop251/goja"
+	"github.com/grafana/sobek"
 )
 
 const maxSockets = 8
 
 type pageSocket struct {
-	callback goja.Callable
+	callback sobek.Callable
 	cancel   context.CancelFunc
 	queue    *socketQueue
 }
@@ -41,8 +41,8 @@ type socketEvent struct {
 	code int
 }
 
-func (p *page) openSocket(raw string, protocols []string, fn goja.Value) int {
-	callback, ok := goja.AssertFunction(fn)
+func (p *page) openSocket(raw string, protocols []string, fn sobek.Value) int {
+	callback, ok := sobek.AssertFunction(fn)
 	u, err := url.Parse(raw)
 	if !ok || err != nil || u.Fragment != "" || len(p.sockets) >= maxSockets {
 		return 0
@@ -212,7 +212,7 @@ func (t *turn) socketEvent(id int, event *socketEvent) error {
 		if event.kind == "binary" {
 			value = p.vm.NewArrayBuffer(event.data)
 		}
-		_, err := s.callback(goja.Undefined(), p.vm.ToValue(event.kind), p.vm.ToValue(value), p.vm.ToValue(event.code))
+		_, err := s.callback(sobek.Undefined(), p.vm.ToValue(event.kind), p.vm.ToValue(value), p.vm.ToValue(event.code))
 		return err
 	})
 }
