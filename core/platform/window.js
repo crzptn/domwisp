@@ -8,7 +8,7 @@ Object.assign(globalThis, {
   screen, matchMedia, MediaQueryList, devicePixelRatio: host.devicePixelRatio,
   innerWidth: host.width, innerHeight: host.height, outerWidth: host.width, outerHeight: host.height,
   history, structuredClone, PopStateEvent, HashChangeEvent,
-  WebSocket, MessageEvent, CloseEvent,
+  WebSocket, EventSource, MessageEvent, CloseEvent,
   Blob, File, FileList, FormData, XMLHttpRequest, ProgressEvent,
   URL, URLSearchParams, origin: location.origin,
   localStorage: storage(false), sessionStorage: storage(true),

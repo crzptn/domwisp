@@ -164,6 +164,37 @@ or closing the session cancels its sockets.
 
 The local server echoes the message. The result should read “Echo · Hello · Closed 1000”.
 
+### EventSource
+
+Page scripts can use `new EventSource('/events')` to receive server-sent
+events. Streams share the page's cookies and stay on its origin, including
+redirects. Use `onmessage` for regular messages and `addEventListener` for
+named events. Call `close()` to stop listening.
+
+The playground's **Realtime data** view streams a scripted reply from the
+local server. Try the prefilled prompt, or enter “Write a haiku” or “Tell a joke”.
+
+```jsonl
+{"op":"open","url":"/"}
+{"op":"click","selector":"#nav-realtime"}
+{"op":"click","selector":"#stream-send"}
+{"op":"waitFor","selector":"#stream-answer","timeout":3000}
+{"op":"waitFor","selector":"#stream-done","timeout":10000}
+{"op":"snapshot","selector":"#stream-answer"}
+```
+
+The first wait returns when a word arrives. The second waits for the
+playground's `done` event. Inspect `#stream-log` for recent messages or click
+`#stream-stop` during a reply to keep the partial text. Clicking `#nav-feed`
+stops the reply and returns to your previous feed position.
+
+Streams run in real time in both timer modes and stay out of `pendingRequests`.
+Domwisp reconnects after interruptions using `Last-Event-ID` and the server's
+`retry` delay (default 3 seconds, minimum 100 ms). A non-200 response,
+including HTTP 204, or an invalid content type ends the stream. Each document
+can open six streams with up to 2 MiB of data per event. Navigation to a new
+document or closing the session cancels all streams.
+
 ### Requests and forms
 
 `XMLHttpRequest` supports same-origin GET and authorized POST, ready-state

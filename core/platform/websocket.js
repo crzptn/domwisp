@@ -1,14 +1,3 @@
-class MessageEvent extends Event {
-  constructor(type, init = {}) {
-    super(type, init)
-    this.data = init.data ?? null
-    this.origin = init.origin || ''
-    this.lastEventId = init.lastEventId || ''
-    this.source = init.source ?? null
-    this.ports = init.ports || []
-  }
-}
-
 class CloseEvent extends Event {
   constructor(type, init = {}) {
     super(type, init)

@@ -83,6 +83,7 @@ type pendingRequest struct {
 
 type networkResult struct {
 	socket   *socketEvent
+	source   *sourceEvent
 	id       int
 	response *response
 	err      error
@@ -142,6 +143,9 @@ func (p *page) cancelRequest(id int) {
 }
 
 func (p *page) cancelRequests() {
+	for id := range p.sources {
+		p.closeSource(id)
+	}
 	for id := range p.sockets {
 		p.closeSocket(id, 0, "")
 	}
@@ -151,6 +155,9 @@ func (p *page) cancelRequests() {
 }
 
 func (t *turn) complete(result networkResult) error {
+	if result.source != nil {
+		return t.sourceEvent(result.id, result.source)
+	}
 	if result.socket != nil {
 		return t.socketEvent(result.id, result.socket)
 	}

@@ -163,9 +163,12 @@ func TestScrollStepsAwaitFeed(t *testing.T) {
 	if p := scroll("down", 100, 1); requests.Load() != 1 || strings.Count(p.Text, "Feed item ") != 4 {
 		t.Fatalf("partial scroll into the next batch loaded more posts: %s", p.Text)
 	}
-	p := scroll("bottom", 0, 4)
+	if p := do(t, s, Action{Op: "click", Selector: "#xhr"}); requests.Load() != 2 || !strings.Contains(p.Text, "Feed item 5") {
+		t.Fatalf("Load more should append one post: %s", p.Text)
+	}
+	p := scroll("bottom", 0, 3)
 	if requests.Load() != 5 || !strings.Contains(p.Text, "Feed item 8") || p.ScrollY != 0 || p.PendingRequests != 0 {
-		t.Fatalf("feed after five loads: %+v", p)
+		t.Fatalf("scrolling after Load more: %d requests, %s", requests.Load(), p.Text)
 	}
 	before := do(t, s, Action{Op: "snapshot", Selector: "#items"})
 	scroll("bottom", 0, 5)

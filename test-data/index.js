@@ -130,7 +130,10 @@ function appendPost(label) {
   const index = items.children.length % posts.length
   const [name, text] = posts[index]
   const item = document.createElement('li')
-  item.innerHTML = '<span class="avatar" aria-hidden="true"></span><div><strong></strong><small></small><p></p></div>'
+  item.className = 'flex gap-3'
+  const color = ['bg-blue-100 text-blue-800', 'bg-orange-100 text-orange-800', 'bg-teal-100 text-teal-800'][index % 3]
+  item.innerHTML = '<span class="avatar grid size-10 shrink-0 place-items-center rounded-full font-semibold ' +
+    color + '" aria-hidden="true"></span><div><strong class="text-[15px]"></strong><small class="ml-2 text-[13px] text-slate-500"></small><p></p></div>'
   item.querySelector('.avatar').textContent = name.split(' ').map(part => part[0]).join('')
   item.querySelector('strong').textContent = name
   item.querySelector('small').textContent = label
@@ -142,13 +145,20 @@ function appendPost(label) {
 for (let i = 1; i <= 3; i++) appendPost('Feed item ' + i)
 
 let lastY = 0
+function feedBottom() {
+  return items.scrollHeight - items.clientHeight
+}
+function atFeedBottom() {
+  if (items.scrollTop >= feedBottom()) return true
+  // At fractional zoom the rounded heights can exceed the actual scroll range.
+  const last = items.lastElementChild
+  return last && last.getBoundingClientRect().bottom <= items.getBoundingClientRect().bottom + 1
+}
 function showPosition() {
-  const bottom = items.scrollHeight - items.clientHeight
-  byId('feed-position').textContent = Math.round(items.scrollTop) + ' / ' + bottom + ' px'
-  return bottom
+  byId('feed-position').textContent = Math.round(items.scrollTop) + ' / ' + feedBottom() + ' px'
 }
 showPosition()
-window.addEventListener('resize', showPosition)
+if (window.ResizeObserver) new ResizeObserver(showPosition).observe(items)
 
 function loadItem(showNewest = false) {
   if (byId('xhr').disabled) return
@@ -167,7 +177,8 @@ function loadItem(showNewest = false) {
     appendPost(request.response.item)
     status.textContent += ' · ' + items.children.length + ' items'
     if (showNewest) {
-      items.scrollTop = items.scrollHeight
+      // Leave part of the post's bottom padding for the next scroll.
+      items.scrollTop = Math.max(0, feedBottom() - 16)
       lastY = items.scrollTop
     }
     showPosition()
@@ -178,9 +189,9 @@ function loadItem(showNewest = false) {
 }
 byId('xhr').onclick = () => loadItem(true)
 items.addEventListener('scroll', () => {
-  const bottom = showPosition()
-  if (items.scrollTop > lastY && Math.round(items.scrollTop) >= bottom) loadItem()
+  if (items.scrollTop > lastY && atFeedBottom()) loadItem()
   lastY = items.scrollTop
+  showPosition()
 })
 
 byId('clock').onclick = () => {
@@ -265,5 +276,98 @@ byId('ws-send').onclick = () => {
     status.id = 'ws-closed'
     status.textContent = ' · Closed ' + event.code
     result.appendChild(status)
+  }
+}
+
+const views = document.querySelectorAll('#views button')
+for (const button of views) {
+  button.onclick = () => {
+    for (const view of views) {
+      const selected = view === button
+      view.setAttribute('aria-pressed', String(selected))
+      byId(view.getAttribute('aria-controls')).hidden = !selected
+    }
+    if (byId('realtime').hidden) stopStream()
+    if (!byId('feed-view').hidden) showPosition()
+  }
+}
+
+const conversation = byId('conversation')
+const promptField = byId('stream-prompt')
+const streamStatus = byId('stream-status')
+const streamLog = byId('stream-log')
+let stream
+
+function stopStream(reason = 'Stopped') {
+  if (!stream) return
+  stream.close()
+  stream = null
+  streamStatus.textContent = reason
+  const answer = byId('stream-answer')
+  if (answer) answer.className = ''
+  byId('stream-send').hidden = false
+  byId('stream-stop').hidden = true
+}
+byId('stream-stop').onclick = () => stopStream()
+
+for (const sample of document.querySelectorAll('#samples button')) {
+  sample.onclick = () => {
+    promptField.value = sample.textContent
+    byId('prompt-form').requestSubmit()
+  }
+}
+
+byId('prompt-form').onsubmit = event => {
+  event.preventDefault()
+  const prompt = promptField.value.trim()
+  if (!prompt || stream) return
+  promptField.value = ''
+  byId('welcome').hidden = true
+  byId('stream-send').hidden = true
+  byId('stream-stop').hidden = false
+  byId('stream-hint').hidden = true
+  byId('stream-count').textContent = '0 messages'
+  streamLog.textContent = ''
+  streamStatus.textContent = 'Connecting…'
+  byId('stream-answer')?.removeAttribute('id')
+
+  const question = document.createElement('p')
+  question.className = 'ml-auto mb-6 w-fit max-w-[85%] rounded-2xl rounded-br-sm bg-blue-50 px-4 py-2.5 whitespace-pre-wrap'
+  question.textContent = prompt
+  conversation.appendChild(question)
+  const author = document.createElement('strong')
+  author.className = 'text-blue-600'
+  author.textContent = 'Domwisp'
+  conversation.appendChild(author)
+  const answer = document.createElement('p')
+  conversation.appendChild(answer)
+  conversation.scrollTop = conversation.scrollHeight
+
+  const topic = /haiku|poem/i.test(prompt) ? 'haiku' : /joke/i.test(prompt) ? 'joke' : 'events'
+  stream = new EventSource('/events?topic=' + topic)
+  stream.onopen = () => { streamStatus.textContent = 'Streaming' }
+  stream.onmessage = event => {
+    if (!answer.id) {
+      answer.id = 'stream-answer'
+      answer.className = 'streaming'
+    }
+    answer.textContent += JSON.parse(event.data)
+    conversation.scrollTop = conversation.scrollHeight
+    byId('stream-count').textContent = event.lastEventId + (event.lastEventId === '1' ? ' message' : ' messages')
+    const row = document.createElement('li')
+    row.className = 'flex gap-3 py-2.5 wrap-anywhere'
+    row.innerHTML = '<span class="min-w-[3ch] text-slate-500"></span><code></code>'
+    row.querySelector('span').textContent = '#' + event.lastEventId
+    row.querySelector('code').textContent = event.data
+    streamLog.prepend(row)
+    if (streamLog.children.length > 10) streamLog.children[10].remove()
+  }
+  stream.addEventListener('done', () => {
+    stopStream()
+    streamStatus.innerHTML = '<span id="stream-done">Complete</span>'
+  })
+  stream.onerror = () => {
+    if (stream.readyState === EventSource.CLOSED) stopStream('Stream failed')
+    else streamStatus.textContent = 'Reconnecting…'
   }
 }

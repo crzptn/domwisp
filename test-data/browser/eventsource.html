@@ -1,0 +1,22 @@
+<!doctype html>
+<p></p>
+<script>
+  const output = document.querySelector('p')
+  const stream = new EventSource('/events', {withCredentials: true})
+  const log = []
+  stream.onopen = () => log.push(stream.readyState === EventSource.OPEN ? 'open' : 'unexpected state')
+  stream.onerror = () => log.push(stream.readyState === stream.CONNECTING ? 'retry' : 'failed')
+  stream.onmessage = event => {
+    if (event.origin === location.origin && event instanceof MessageEvent) {
+      log.push(event.lastEventId, event.data.replace('\n', '/'))
+    }
+    output.textContent = log.join('|')
+    output.id = 'started'
+  }
+  stream.addEventListener('finish', event => {
+    stream.close()
+    log.push(event.lastEventId, event.data, stream.readyState === stream.CLOSED ? 'closed' : 'unexpected state')
+    output.textContent = log.join('|')
+    output.id = 'done'
+  })
+</script>

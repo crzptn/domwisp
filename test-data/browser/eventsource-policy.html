@@ -1,0 +1,14 @@
+<!doctype html>
+<p></p>
+<script>
+  let blocked = 0
+  const urls = ['{{other}}', '/redirect', '/wrong-type', '/stop', '/oversized']
+  for (const url of urls) {
+    const source = new EventSource(url)
+    source.onerror = () => {
+      if (source.readyState === EventSource.CLOSED && ++blocked === urls.length) document.body.id = 'blocked'
+    }
+  }
+  const live = new EventSource('/live')
+  live.onmessage = () => { document.querySelector('p').id = 'ready' }
+</script>

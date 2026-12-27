@@ -30,7 +30,7 @@ func compilePlatform() *goja.Program {
 	for _, file := range []string{
 		"events.js", "dom.js", "url.js", "location.js", "storage.js", "screen.js",
 		"timers.js", "formdata.js", "structured_clone.js", "history.js", "abort.js",
-		"fetch.js", "xhr.js", "websocket.js", "keyboard.js", "scroll.js", "window.js",
+		"fetch.js", "xhr.js", "websocket.js", "eventsource.js", "keyboard.js", "scroll.js", "window.js",
 	} {
 		code, err := platform.ReadFile("platform/" + file)
 		if err != nil {
@@ -49,6 +49,7 @@ type page struct {
 	clock            pageClock
 	pending          map[int]pendingRequest
 	sockets          map[int]pageSocket
+	sources          map[int]pageSource
 	results          chan networkResult
 	requestID        int
 	startedScripts   map[*html.Node]bool
@@ -80,6 +81,7 @@ func newPage(s *Session, doc *html.Node, r *response) *page {
 		clock:          pageClock{started: time.Now(), real: s.loop.real, timers: make(map[int]pageTimer)},
 		startedScripts: make(map[*html.Node]bool),
 		sockets:        make(map[int]pageSocket),
+		sources:        make(map[int]pageSource),
 		pending:        make(map[int]pendingRequest), results: make(chan networkResult),
 		s: s, doc: doc, url: r.url, status: r.status, vm: vm,
 		ids: make(map[*html.Node]int), nodes: make(map[int]*html.Node), refs: make(map[int]*html.Node),
@@ -461,6 +463,8 @@ func (p *page) bindings() map[string]any {
 		"sendSocket":     p.sendSocket,
 		"closeSocket":    p.closeSocket,
 		"socketBuffered": p.socketBuffered,
+		"openSource":     p.openSource,
+		"closeSource":    p.closeSource,
 		"fetchAsync":     p.startRequest,
 		"cancelRequest":  p.cancelRequest,
 		"setTimer":       p.setTimer,

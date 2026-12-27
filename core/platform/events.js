@@ -11,6 +11,17 @@ class Event {
   stopPropagation() { this.stopped = true }
 }
 
+class MessageEvent extends Event {
+  constructor(type, init = {}) {
+    super(type, init)
+    this.data = init.data ?? null
+    this.origin = init.origin || ''
+    this.lastEventId = init.lastEventId || ''
+    this.source = init.source ?? null
+    this.ports = init.ports || []
+  }
+}
+
 class EventTarget {
   addEventListener(type, fn) {
     if (!listeners.has(this)) listeners.set(this, new Map())
