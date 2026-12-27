@@ -10,6 +10,21 @@ function scrollPosition(target) {
 }
 
 const viewport = scrollPosition(globalThis)
+
+function contentSize(target, pos) {
+  return host.scrollContent(ids.get(pos === viewport ? document : target))
+}
+
+// Reaching the edge records the content before scroll handlers run. A new
+// batch adds one virtual viewport, independent of the requested distance.
+function scrollLimit(target, pos) {
+  if (pos.edgeSize !== undefined && contentSize(target, pos) > pos.edgeSize) {
+    pos.maxY += host.height
+    pos.edgeSize = undefined
+  }
+  return pos.maxY
+}
+
 function moveScroll(target, left, top, relative) {
   const pos = scrollPosition(target)
   if (left && typeof left === 'object') {
@@ -22,27 +37,29 @@ function moveScroll(target, left, top, relative) {
     return Math.max(0, Math.min(Number.MAX_SAFE_INTEGER, (relative ? current : 0) + (Number.isFinite(n) ? n : 0)))
   }
   const x = coordinate(left, pos.x)
-  const y = coordinate(top, pos.y)
-  if (x === pos.x && y === pos.y) return
+  const limit = scrollLimit(target, pos)
+  const y = Math.min(limit, coordinate(top, pos.y))
+  if (x === pos.x && y === pos.y) return false
+  if (y === limit && y !== pos.y) pos.edgeSize = contentSize(target, pos)
   pos.x = x
   pos.y = y
   pos.maxX = Math.max(x, pos.maxX)
-  pos.maxY = Math.max(y, pos.maxY)
   if (pos === viewport) host.scrolled(x, y)
-  if (pos.pending) return
+  if (pos.pending) return true
   pos.pending = true
   tasks.push(() => {
     pos.pending = false
     if (pos === viewport) document.dispatchEvent(new Event('scroll', {bubbles: true}))
     else target.dispatchEvent(new Event('scroll'))
   })
+  return true
 }
 
 function scrollAction(target, direction, amount) {
   const pos = scrollPosition(target)
   switch (direction) {
     case 'top': return moveScroll(target, pos.x, 0, false)
-    case 'bottom': return moveScroll(target, pos.x, Math.max(pos.maxY, pos.y + host.height), false)
+    case 'bottom': return moveScroll(target, pos.x, Number.MAX_SAFE_INTEGER, false)
     case 'left': return moveScroll(target, -(amount || host.width), 0, true)
     case 'right': return moveScroll(target, amount || host.width, 0, true)
     case 'up': return moveScroll(target, 0, -(amount || host.height), true)
@@ -56,8 +73,8 @@ Object.defineProperties(globalThis, {
   pageXOffset: {get: () => viewport.x},
   pageYOffset: {get: () => viewport.y}
 })
-globalThis.scroll = globalThis.scrollTo = (x, y) => moveScroll(globalThis, x, y, false)
-globalThis.scrollBy = (x, y) => moveScroll(globalThis, x, y, true)
+globalThis.scroll = globalThis.scrollTo = (x, y) => { moveScroll(globalThis, x, y, false) }
+globalThis.scrollBy = (x, y) => { moveScroll(globalThis, x, y, true) }
 Object.defineProperty(document, 'scrollingElement', {get: () => document.documentElement})
 Object.defineProperties(Element.prototype, {
   scrollTop: {
@@ -70,7 +87,7 @@ Object.defineProperties(Element.prototype, {
   },
   scrollHeight: {get() {
     const pos = scrollPosition(this)
-    return pos.maxY + (pos === viewport ? host.height : this.clientHeight)
+    return scrollLimit(this, pos) + (pos === viewport ? host.height : this.clientHeight)
   }},
   scrollWidth: {get() {
     const pos = scrollPosition(this)

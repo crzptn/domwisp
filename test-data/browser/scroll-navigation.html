@@ -1,0 +1,9 @@
+<!doctype html>
+<script>
+  if (location.pathname === '/') {
+    window.addEventListener('scroll', async () => {
+      await fetch('/more')
+      location.href = '/next'
+    })
+  }
+</script>

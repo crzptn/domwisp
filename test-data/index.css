@@ -1,0 +1,92 @@
+@layer theme, base, components, utilities;
+
+/* Keep the playground usable before the CDN loads and when testing offline. */
+* { box-sizing: border-box }
+[hidden] { display: none !important }
+body {
+  display: grid;
+  grid-template-columns: 106px minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
+  column-gap: 16px;
+  max-width: 1440px;
+  height: 100dvh;
+  margin: 0 auto;
+  padding: 0 24px 22px;
+  font-family: system-ui, sans-serif;
+}
+header { grid-column: 1 / -1; padding: 20px 0 }
+#views { overflow: auto }
+#views button { margin: 0; padding: 14px 2px; font-size: 12px; border: 0 }
+#views svg { stroke: currentColor; stroke-width: 1.8; fill: none; stroke-linejoin: round; stroke-linecap: round }
+.panels { display: grid; grid-template-columns: 1fr 1.7fr 1fr; grid-template-rows: minmax(0,1fr); gap: 16px }
+.panels > * { min-width: 0; min-height: 0 }
+aside { overflow-y: scroll; scrollbar-gutter: stable }
+aside::-webkit-scrollbar { width: 10px }
+aside::-webkit-scrollbar-thumb { border: 2px solid white; border-radius: 8px; background: #bbc8da }
+aside > *, .panel-header, .panel-footer { padding: 18px 20px }
+#feed, #chat { display: grid; grid-template-rows: auto minmax(0,1fr) auto }
+.panel-header h2 { font-size: 19px }
+.panel-header span { font-size: 13px; font-variant-numeric: tabular-nums; color: #53647e }
+.panel-footer p, #xhr, #prompt-form button { margin: 0 }
+#items, #conversation { overflow-y: auto; outline-offset: -2px }
+#items { margin: 0; padding: 0; list-style: none; scrollbar-width: thin }
+#items li { min-height: 35%; padding: 24px 22px }
+#items p, #conversation > p { font-size: 16px; line-height: 1.6; color: #303d54 }
+#conversation > p { margin-bottom: 24px; white-space: pre-wrap }
+#realtime { grid-template-columns: minmax(0, 1fr) minmax(280px, 28%) }
+#stream-answer.streaming::after { content: ""; display: inline-block; width: 7px; height: 1em; background: #265ce6; vertical-align: middle }
+
+@layer components {
+  h1, h2, p { margin: 0 }
+  p { margin-top: 6px; color: #56647a; font-size: 13px; overflow-wrap: anywhere }
+  p:empty { display: none }
+  a, code { color: #2156d6 }
+  a { display: inline-block; margin-top: 8px; text-decoration: underline; text-underline-offset: 3px }
+  label, #message-label { display: block; margin: 10px 0 4px; font-size: 13px; font-weight: 500 }
+  input:not([type=checkbox]), select, button, #message {
+    border: 1px solid #ccd5e3;
+    border-radius: 7px;
+    padding: 7px 10px;
+    max-width: 100%;
+  }
+  input:not([type=checkbox]), select { width: 100% }
+  input[type=checkbox] { margin-right: 4px; accent-color: #265ce6; vertical-align: middle }
+  #message { min-height: 82px; overflow-wrap: anywhere }
+  #message, #preview { white-space: pre-wrap }
+  button { font-size: 13px; font-weight: 600; cursor: pointer; margin-top: 10px }
+  button:hover { background: #f3f6ff; border-color: #7899eb }
+  button:disabled { opacity: .6; cursor: progress }
+  :focus-visible { outline: 2px solid #5882ed; outline-offset: 1px }
+}
+
+.sunset::after {
+  content: "";
+  display: block;
+  margin-top: 14px;
+  height: 142px;
+  border-radius: 10px;
+  background:
+    radial-gradient(ellipse 80% 60% at 100% 115%, #243356 99%, transparent),
+    radial-gradient(ellipse 90% 69% at 0 115%, #445887 99%, transparent),
+    radial-gradient(ellipse 60% 63% at 92% 98%, #8072a0 99%, transparent),
+    radial-gradient(circle at 62% 42%, #fff5ce 23px, transparent 24px),
+    linear-gradient(#9784c8, #ffb19a 44%, #ffce9f 68%, #ffc3aa 69%, #bf889b);
+}
+
+@media (min-width: 961px) and (max-width: 1140px) {
+  body { padding-inline: 12px; column-gap: 10px }
+  .panels { gap: 10px; grid-template-columns: 1fr 1.5fr 1fr }
+  aside > *, .panel-header, .panel-footer { padding: 14px 12px }
+}
+@media (max-width: 960px) {
+  body { display: block; padding: 0 12px 14px; height: auto; max-width: 660px }
+  header { padding: 14px 0 }
+  #views { margin-bottom: 12px }
+  #views button { padding: 8px; font-size: 13px }
+  .panels, #realtime { grid-template-columns: 100%; grid-template-rows: auto; gap: 14px }
+  #feed { grid-row: 1; height: 78dvh; min-height: 400px }
+  #chat { height: 65dvh; min-height: 440px }
+  #items li { padding: 18px 14px }
+  #forms, #tools { max-height: 70dvh }
+  .panel-header, .panel-footer { padding: 14px }
+}

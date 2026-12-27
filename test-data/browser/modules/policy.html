@@ -1,0 +1,17 @@
+<!doctype html>
+<p></p>
+<script type="module">export const {key: alias} = {key: 1}</script>
+<script type="module" src="https://cdn.app.example/lib.js"></script>
+<script type="module" src="https://cdn.app.example/lib.js" integrity="sha384-AAAA"></script>
+<script type="module">
+  const log = []
+  for (const name of ['https://blocked.example/script.js', 'file:///not-a-module.js', 'package', '/plain']) {
+    try {
+      await import(name)
+      log.push('unexpected')
+    } catch {
+      log.push('blocked')
+    }
+  }
+  document.querySelector('p').textContent = log.join('|')
+</script>

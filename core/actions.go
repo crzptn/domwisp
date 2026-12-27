@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -39,9 +40,10 @@ type Action struct {
 	Key            string       `json:"key,omitempty"`
 	Direction      string       `json:"direction,omitempty"`
 	Amount         int          `json:"amount,omitempty"`
+	Steps          int          `json:"steps,omitempty"` // Scroll repetitions. Zero defaults to one.
 	MS             int          `json:"ms,omitempty"`
 	Timeout        int          `json:"timeout,omitempty"`    // Milliseconds for waitFor.
-	Background     bool         `json:"background,omitempty"` // Return without waiting for pending fetch and XHR requests.
+	Background     bool         `json:"background,omitempty"` // Return without waiting for fetch, XHR or dynamic imports.
 }
 
 type actionFields Action
@@ -105,8 +107,10 @@ func (s *Session) Press(ctx context.Context, key string) (Snapshot, error) {
 	return s.Do(ctx, Action{Op: "press", Key: key})
 }
 
-// Scroll moves the virtual viewport and fires scroll events. A zero amount
-// moves one viewport. Use [Session.Do] with a ref or selector for an element.
+// Scroll moves the virtual viewport. A zero amount moves one viewport.
+// Vertical scrolling stops at the bottom until the page adds content.
+// Use [Session.Do] with [Action.Steps] to wait for pending fetch and XHR
+// callbacks between repeated scrolls.
 func (s *Session) Scroll(ctx context.Context, direction string, amount int) (Snapshot, error) {
 	return s.Do(ctx, Action{Op: "scroll", Direction: direction, Amount: amount})
 }
@@ -186,6 +190,49 @@ func (p *page) target(a Action) (*html.Node, error) {
 		}
 	}
 	return nil, ErrTarget
+}
+
+func (t *turn) scroll(a Action) error {
+	if a.Amount < 0 {
+		return errors.New("scroll amount must be nonnegative")
+	}
+	switch a.Direction {
+	case "", "down", "up", "left", "right", "top", "bottom":
+	default:
+		return errors.New("invalid scroll direction")
+	}
+	if a.Steps < 0 || a.Steps > maxRequests {
+		return fmt.Errorf("scroll steps must be 0 to %d", maxRequests)
+	}
+	p := t.page
+	for i := range max(1, a.Steps) {
+		if i > 0 {
+			if err := t.settle(); err != nil {
+				return err
+			}
+			if t.page != p {
+				return nil
+			}
+		}
+		if err := t.ctx.Err(); err != nil {
+			return err
+		}
+		n, err := p.target(a)
+		if err != nil {
+			return err
+		}
+		moved, err := p.scrollStep(t, p.id(n), a)
+		if err != nil {
+			return err
+		}
+		if p.next != nil {
+			return t.navigate(p.next)
+		}
+		if !moved {
+			break
+		}
+	}
+	return nil
 }
 
 func (t *turn) wait(a Action) error {

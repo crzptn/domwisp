@@ -1,7 +1,7 @@
 # Domwisp
 
 A lightweight browser for AI agents, written in pure Go. Read pages, run
-JavaScript with [Goja](https://github.com/dop251/goja), and fill forms
+JavaScript with [Sobek](https://github.com/grafana/sobek), and fill forms
 without Chromium.
 
 ## Install
@@ -59,7 +59,7 @@ or pass `--config` with a file like [config.example.json](config.example.json).
 | `{"op":"back"}` | Go to the previous page |
 | `{"op":"forward"}` | Go to the next page after going back |
 | `{"op":"reload"}` | Refresh the current page |
-| `{"op":"scroll","direction":"down","amount":500}` | [Trigger scroll handlers](docs/doc.md#scrolling) |
+| `{"op":"scroll","selector":"#items","direction":"bottom","steps":5}` | [Scroll a feed five times](docs/doc.md#scrolling) |
 | `{"op":"snapshot"}` | Read the current page |
 | `{"op":"snapshot","selectors":true}` | Include generated CSS selectors |
 | `{"op":"snapshot","selector":"article","offset":0,"limit":4000}` | [Read part of a long page](docs/doc.md#reading-long-pages) |
@@ -80,7 +80,9 @@ them between commands. Add `"background":true` to an action to return while
 
 History keeps up to 100 entries. Back and forward preserve the live page for
 same-document entries and fetch other pages again. Domwisp skips POST replays.
-Page scripts can use [XMLHttpRequest and FormData](docs/doc.md#requests-and-forms).
+Pages support [ES modules](docs/doc.md#es-modules), [approved CDN scripts](docs/doc.md#cdn-scripts),
+[WebSockets](docs/doc.md#websockets), [EventSource](docs/doc.md#eventsource) and
+[XMLHttpRequest and FormData](docs/doc.md#requests-and-forms).
 
 Use `--allow-external` to follow public HTTPS links and `--allow-post` to
 allow POST requests on the starting origin, including requests from scripts.

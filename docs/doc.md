@@ -67,6 +67,7 @@ Each field uses the first available value in this order.
 | `--user-agent` | `DOMWISP_USER_AGENT` | `browser.userAgent` |
 | `--platform` | `DOMWISP_PLATFORM` | `browser.platform` |
 | `--language` | `DOMWISP_LANGUAGE` | `browser.language` |
+| `--script-origin` | `DOMWISP_SCRIPT_ORIGIN` | `javascript.scriptOrigins` |
 | `--timers` | `DOMWISP_TIMERS` | `javascript.timers` |
 | `--max-concurrent-requests` | `DOMWISP_MAX_CONCURRENT_REQUESTS` | `javascript.maxConcurrentRequests` |
 | `--allow-post` | `DOMWISP_ALLOW_POST` | `navigation.allowPost` |
@@ -102,6 +103,125 @@ orientation and resolution. Dimensions stay fixed and Domwisp skips CSS layout.
 `URL` and `URLSearchParams` are available automatically. A URL's `searchParams`
 stays in sync with its query string. Existing origin and POST rules apply to
 `fetch`, `XMLHttpRequest` and navigation.
+
+### CDN scripts
+
+Classic scripts and ES modules from the page's origin work by default. To let the primary
+site load scripts from a CDN, repeat `--script-origin https://cdn.jsdelivr.net`
+for each trusted origin, or set the list in your config.
+
+```json
+{
+  "javascript": {
+    "scriptOrigins": ["https://cdn.jsdelivr.net"]
+  }
+}
+```
+
+In Go, set `cfg.JavaScript.ScriptOrigins` before calling `domwisp.New`.
+Each entry must be a public HTTPS origin on port 443. Domwisp checks redirects
+against the list and omits session cookies on CDN requests. The downloaded
+code runs with the page's privileges. Only approve origins you trust.
+This permission is independent of `--allow-external`, fetch and XHR.
+
+Domwisp runs classic `<script src>` tags and scripts added with `appendChild`.
+It checks `integrity` hashes using SHA-256, SHA-384 or SHA-512 when provided.
+
+The playground loads a pinned Day.js script on demand. Use the example config
+and an internet connection. The last command should show “Day.js · February 29, 2024”.
+
+```jsonl
+{"op":"open","url":"/"}
+{"op":"click","selector":"#load-cdn"}
+{"op":"snapshot","selector":"#cdn-result"}
+```
+
+### ES modules
+
+Domwisp runs inline and external `<script type="module">` tags. Modules
+support named and default exports, re-exports, dynamic `import()`, top-level
+`await` and `import.meta.url`. Each document shares one instance per module
+URL. By default, module scripts run after regular scripts and before
+`DOMContentLoaded`. Domwisp skips classic scripts marked `nomodule`.
+
+Use relative paths such as `./counter.js`, root paths or full URLs. Relative
+imports use the importing script's final URL after redirects. Inline modules
+use the document base URL. Each dependency must have a JavaScript MIME type
+and come from the page's origin or an [approved CDN](#cdn-scripts).
+Static dependencies load during linking. Dynamic `import()` downloads share
+the request queue with fetch and XHR and count toward `pendingRequests`.
+Bare package names, import maps and Node APIs are unsupported. Sobek's
+experimental module support also has gaps, including async generators and
+some destructured exports.
+
+The playground reads a counter with a static import. Each click dynamically
+imports a function that updates the same counter. The snapshots show 0 and 2.
+
+```jsonl
+{"op":"open","url":"/"}
+{"op":"snapshot","selector":"#module-result"}
+{"op":"click","selector":"#module-step"}
+{"op":"click","selector":"#module-step"}
+{"op":"snapshot","selector":"#module-result"}
+```
+
+### WebSockets
+
+Page scripts can use `new WebSocket('/socket')` to connect to the current
+origin. HTTPS pages use `wss:` and local HTTP pages use `ws:`. The handshake
+uses the page's cookie jar and user agent. Cross-origin connections and
+handshake redirects are blocked. `--allow-post` only governs HTTP POST requests.
+
+Sockets support subprotocols, text, binary messages, `Blob`, `ArrayBuffer`
+and the `open`, `message`, `error` and `close` events. A document can have
+eight sockets. Each socket accepts messages up to 2 MiB and queues up to
+32 outgoing messages with a combined buffer limit of 2 MiB.
+
+Messages arrive in real time in either timer mode. Open sockets stay out of
+`pendingRequests`, so actions can finish while a connection stays open. Use
+`waitFor` to wait for the page to display a reply. Loading a new document
+or closing the session cancels its sockets.
+
+```jsonl
+{"op":"open","url":"/"}
+{"op":"fill","selector":"#ws-message","value":"Hello"}
+{"op":"click","selector":"#ws-send"}
+{"op":"waitFor","selector":"#ws-closed","timeout":3000}
+{"op":"snapshot","selector":"#ws-result"}
+```
+
+The local server echoes the message. The result should read “Echo · Hello · Closed 1000”.
+
+### EventSource
+
+Page scripts can use `new EventSource('/events')` to receive server-sent
+events. Streams share the page's cookies and stay on its origin, including
+redirects. Use `onmessage` for regular messages and `addEventListener` for
+named events. Call `close()` to stop listening.
+
+The playground's **Realtime data** view streams a scripted reply from the
+local server. Try the prefilled prompt, or enter “Write a haiku” or “Tell a joke”.
+
+```jsonl
+{"op":"open","url":"/"}
+{"op":"click","selector":"#nav-realtime"}
+{"op":"click","selector":"#stream-send"}
+{"op":"waitFor","selector":"#stream-answer","timeout":3000}
+{"op":"waitFor","selector":"#stream-done","timeout":10000}
+{"op":"snapshot","selector":"#stream-answer"}
+```
+
+The first wait returns when a word arrives. The second waits for the
+playground's `done` event. Inspect `#stream-log` for recent messages or click
+`#stream-stop` during a reply to keep the partial text. Clicking `#nav-feed`
+stops the reply and returns to your previous feed position.
+
+Streams run in real time in both timer modes and stay out of `pendingRequests`.
+Domwisp reconnects after interruptions using `Last-Event-ID` and the server's
+`retry` delay (default 3 seconds, minimum 100 ms). A non-200 response,
+including HTTP 204, or an invalid content type ends the stream. Each document
+can open six streams with up to 2 MiB of data per event. Navigation to a new
+document or closing the session cancels all streams.
 
 ### Requests and forms
 
@@ -323,23 +443,40 @@ In Go, use `session.Do(ctx, domwisp.Action{Op: "snapshot", Selector: "#composer"
 
 ## Scrolling
 
-`scroll` moves the virtual viewport and fires scroll events. Use `direction`
-with `down` (default), `up`, `left`, `right`, `top` or `bottom`. A positive
-`amount` specifies pixels. Omit it or send zero to move one viewport.
-Pass a `ref` or `selector` to scroll an element independently.
+`scroll` moves the virtual viewport or a single element targeted by `ref` or
+`selector`. For `down` (default), `up`, `left` and `right`, `amount` sets the
+pixels per step. Omit it or send zero to move one viewport per step.
+`top` and `bottom` ignore `amount`.
+
+Each target starts with one viewport of vertical travel. When the page adds
+content at the bottom, Domwisp allows another viewport of travel. The page's
+scroll handler decides what to load. Domwisp estimates the bottom from DOM
+changes without calculating CSS layout.
+
+Use `steps` to repeat a scroll up to 24 times and receive one final snapshot.
+Omitting `steps` or setting it to zero scrolls once. Each step waits for
+pending fetch and XHR callbacks before the next one. With `"background":true`,
+only the final step can return with requests pending. The steps share the
+action's request budget and deadline. Scrolling stops when the target cannot
+move further or a new document loads.
 
 ```jsonl
 {"op":"open","url":"/"}
-{"op":"scroll","direction":"down","amount":500}
-{"op":"scroll","direction":"bottom"}
+{"op":"scroll","selector":"#items","direction":"down","amount":500}
+{"op":"scroll","selector":"#items","direction":"bottom","steps":5}
 {"op":"snapshot","selector":"#feed"}
 ```
 
-The playground loads a feed item on each downward scroll. Snapshots report
-nonzero window offsets in `scrollX` and `scrollY`. Scroll extents are virtual
-and grow as you scroll. Layout-based visibility detection is unsupported.
+With the default 720 px viewport, the first scroll leaves all three playground
+posts in place. The next command reaches the bottom five times and loads
+posts 4 through 8. Scrolling either side panel leaves the feed alone.
+Use `{"op":"snapshot","selector":"#feed-position"}` to check the current
+position and bottom in pixels. Snapshots include loaded content even outside
+the viewport, subject to pagination. `scrollX` and `scrollY` report nonzero
+window offsets only.
 
-In Go, use `session.Scroll(ctx, "down", 500)`.
+In Go, use `session.Scroll(ctx, "down", 500)` for a single scroll or
+`session.Do(ctx, domwisp.Action{Op: "scroll", Selector: "#items", Direction: "bottom", Steps: 5})`.
 
 ## Forms and keyboard
 

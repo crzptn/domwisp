@@ -1,0 +1,17 @@
+<!doctype html>
+<p></p>
+<script>
+  const log = []
+  for (const url of ['{{other}}', '/redirect']) {
+    const socket = new WebSocket(url)
+    socket.onerror = () => log.push('blocked')
+    socket.onclose = event => {
+      if (event.code === 1006 && log.length === 2) {
+        document.title = log.join('|')
+        document.body.id = 'blocked'
+      }
+    }
+  }
+  const live = new WebSocket('/live')
+  live.onopen = () => { document.querySelector('p').id = 'ready' }
+</script>

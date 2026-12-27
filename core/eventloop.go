@@ -9,7 +9,7 @@ import (
 	"github.com/andybalholm/cascadia"
 )
 
-// Only the session loop enters Goja or touches the DOM. HTTP workers return
+// Only the session loop enters Sobek or touches the DOM. HTTP workers return
 // plain data to the document that started the request.
 type eventLoop struct {
 	ctx      context.Context
@@ -190,7 +190,8 @@ func (t *turn) waitEvents(duration time.Duration, match cascadia.Selector, backg
 				}
 				continue
 			}
-			if len(p.pending) > 0 && (!background || match != nil) {
+			live := len(p.sockets) > 0 || len(p.sources) > 0
+			if (len(p.pending) > 0 && (!background || match != nil)) || (match != nil && live) {
 				if err := t.receive(pageTimer{}, deadline); err != nil {
 					return err
 				}

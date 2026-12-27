@@ -1,0 +1,9 @@
+<!doctype html>
+<p>Waiting</p>
+<script type="module">
+  const first = import('./delayed.js')
+  const second = import('./lib/../delayed.js')
+  await fetch('/release')
+  const [a, b] = await Promise.all([first, second])
+  document.querySelector('p').textContent = [a === b, a.value, b.value].join('|')
+</script>

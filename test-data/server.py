@@ -1,6 +1,9 @@
 """Local browser fixtures for Domwisp. Run with python3 test-data/server.py."""
 
+import base64
+import hashlib
 import json
+import re
 import secrets
 import time
 from email import policy
@@ -16,6 +19,16 @@ STORAGE = "/login-with-to-local-storage"
 TITLES = {COOKIES: "Cookie login", STORAGE: "localStorage login"}
 COOKIE_TOKEN = secrets.token_urlsafe(24)
 STORAGE_TOKEN = secrets.token_urlsafe(24)
+REPLIES = {
+    "events": (
+        "Your browser opens one HTTP connection and keeps it open. "
+        "Each time the server has something to share, it sends a small text event.\n\n"
+        "Here, EventSource receives one word at a time. The page adds each word to this reply "
+        "until the server sends a final event called “done”."
+    ),
+    "haiku": "Small words cross the wire\nOne by one the screen lights up\nThen the line goes still",
+    "joke": "Why did the browser bring a tent?\n\nIt heard the server was going to keep the connection open all night.",
+}
 
 LOGIN = """
 <form method="post">
@@ -70,6 +83,14 @@ class LoginHandler(BaseHTTPRequestHandler):
             self.send_body(INDEX.read_bytes())
         elif self.route == "/index.js":
             self.send_body(INDEX.with_suffix(".js").read_bytes(), content_type="text/javascript")
+        elif self.route in ("/modules/counter.js", "/modules/step.js"):
+            self.send_body((INDEX.parent / self.route[1:]).read_bytes(), content_type="text/javascript")
+        elif self.route == "/index.css":
+            self.send_body(INDEX.with_suffix(".css").read_bytes(), content_type="text/css")
+        elif self.route == "/socket":
+            self.echo_socket()
+        elif self.route == "/events":
+            self.stream_reply()
         elif self.route == "/feed":
             query = parse_qs(urlsplit(self.path).query)
             if query.get("delay") == ["1"]:
@@ -96,6 +117,67 @@ class LoginHandler(BaseHTTPRequestHandler):
                 self.page(LOGIN + RESTORE)
         else:
             self.send_error(404)
+
+    def stream_reply(self):
+        topic = parse_qs(urlsplit(self.path).query).get("topic", ["events"])[0]
+        last = self.headers.get("Last-Event-ID", "0")
+        if topic not in REPLIES or not last.isdecimal() or len(last) > 6:
+            return self.send_error(400)
+        resume_after = int(last)
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache")
+        self.end_headers()
+        try:
+            for number, word in enumerate(re.findall(r"\S+\s*", REPLIES[topic]), 1):
+                if number <= resume_after:
+                    continue
+                data = json.dumps(word, ensure_ascii=False)
+                self.wfile.write(f"id: {number}\ndata: {data}\n\n".encode())
+                self.wfile.flush()
+                time.sleep(0.08)
+            self.wfile.write(b"event: done\ndata: complete\n\n")
+            self.wfile.flush()
+        except ConnectionError:
+            pass
+
+    def echo_socket(self):
+        key = self.headers.get("Sec-WebSocket-Key")
+        if not key or self.headers.get("Upgrade", "").lower() != "websocket":
+            return self.send_error(400)
+        magic = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+        digest = hashlib.sha1((key + magic).encode()).digest()
+        self.protocol_version = "HTTP/1.1"
+        self.close_connection = True
+        self.send_response(101)
+        self.send_header("Upgrade", "websocket")
+        self.send_header("Connection", "Upgrade")
+        self.send_header("Sec-WebSocket-Accept", base64.b64encode(digest).decode())
+        self.end_headers()
+
+        # The playground uses single, masked frames with small payloads.
+        self.connection.settimeout(30)
+        try:
+            while len(header := self.rfile.read(2)) == 2:
+                opcode, size = header
+                if opcode not in (0x81, 0x82, 0x88, 0x89) or not size & 0x80:
+                    return
+                size &= 0x7f
+                if size == 127:
+                    return
+                extra = self.rfile.read(2) if size == 126 else b""
+                length = int.from_bytes(extra, "big") if extra else size
+                mask = self.rfile.read(4)
+                data = self.rfile.read(length)
+                if len(mask) != 4 or len(data) != length:
+                    return
+                payload = bytes(b ^ mask[i % 4] for i, b in enumerate(data))
+                reply = 0x8a if opcode == 0x89 else opcode
+                self.wfile.write(bytes([reply, size]) + extra + payload)
+                if opcode == 0x88:
+                    return
+        except (ConnectionError, TimeoutError):
+            pass
 
     def do_POST(self):
         if self.route not in TITLES and self.route != "/multipart":

@@ -1,0 +1,27 @@
+<!doctype html>
+<p></p>
+<script>
+  const log = []
+  const ws = new WebSocket('/socket', ['chat', 'feed'])
+  ws.binaryType = 'arraybuffer'
+  ws.onopen = () => {
+    log.push(ws.protocol)
+    ws.send('hello 🌎')
+    const data = new Uint8Array([1, 255, 0])
+    ws.send(data.subarray(1))
+    data[1] = 0
+  }
+  ws.addEventListener('message', e => {
+    if (typeof e.data === 'string') log.push(e.data)
+    else {
+      log.push(Array.from(new Uint8Array(e.data)).join(','))
+      ws.close(4001, 'done')
+    }
+  })
+  ws.onerror = () => log.push('error')
+  ws.onclose = e => {
+    const output = document.querySelector('p')
+    output.textContent = [...log, e.code, e.reason, e.wasClean, document.cookie].join('|')
+    output.id = 'closed'
+  }
+</script>

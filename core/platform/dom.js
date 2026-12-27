@@ -78,6 +78,8 @@ class Element extends EventTarget {
   }
   focus() { if (!host.disabled(ids.get(this))) focusElement(this) }
   blur() { if (active === this) focusElement(null) }
+  get src() { return this.hasAttribute('src') ? new URL(this.getAttribute('src'), document.baseURI).href : '' }
+  set src(value) { this.setAttribute('src', value) }
   get href() { return host.resolve(this.getAttribute('href') || '') }
   set href(href) { this.setAttribute('href', href) }
   querySelectorAll(s) { return Array.from(host.query(ids.get(this), s), wrap) }
@@ -111,7 +113,7 @@ class Element extends EventTarget {
   }
 }
 
-for (const prop of ['id', 'name', 'type', 'className', 'action', 'method', 'lang', 'accept']) {
+for (const prop of ['id', 'name', 'type', 'className', 'action', 'method', 'lang', 'accept', 'integrity']) {
   const key = prop === 'className' ? 'class' : prop
   Object.defineProperty(Element.prototype, prop, {
     get() {
@@ -133,6 +135,7 @@ document.createElement = name => wrap(host.create(name))
 document.getElementById = id => wrap(host.byID(id))
 document.readyState = 'loading'
 Object.defineProperties(document, {
+  currentScript: {get: () => wrap(host.currentScript())},
   cookie: {get: () => host.cookie(), set: v => host.setCookie(String(v))},
   body: {get: () => document.querySelector('body')},
   head: {get: () => document.querySelector('head')},
