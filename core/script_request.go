@@ -10,9 +10,10 @@ import (
 )
 
 type scriptBody struct {
-	Text   string
-	Data   []byte
-	Fields []formField
+	Text        string
+	Data        []byte
+	Fields      []formField
+	Credentials bool
 }
 
 func (p *page) buildRequest(raw, method string, headers map[string]string, body scriptBody, timeout int) *request {
@@ -20,7 +21,10 @@ func (p *page) buildRequest(raw, method string, headers map[string]string, body 
 	if err != nil {
 		return nil
 	}
-	r := &request{target: u, method: strings.ToUpper(method), headers: headers, contentType: headers["content-type"], body: body.Text}
+	r := &request{
+		target: u, method: strings.ToUpper(method), headers: headers, contentType: headers["content-type"],
+		body: body.Text, api: true, credentials: body.Credentials,
+	}
 	if timeout > 0 {
 		r.timeout = time.Duration(min(timeout, 30000)) * time.Millisecond
 	}
@@ -76,7 +80,9 @@ func (p *page) scriptResponse(resp *response, err error, binary bool, sent int) 
 type pendingRequest struct {
 	cancel   context.CancelFunc
 	callback func(*response, error) error
+	fetch    *fetchStream
 	budget   *requestBudget
+	module   bool
 }
 
 type networkResult struct {
@@ -84,6 +90,7 @@ type networkResult struct {
 	source   *sourceEvent
 	id       int
 	response *response
+	chunk    []byte
 	err      error
 }
 
@@ -97,43 +104,82 @@ func (p *page) startRequest(raw, method string, headers map[string]string, body 
 		return 0
 	}
 	sent := len(r.body)
-	return p.startAsync(r, func(resp *response, err error) error {
+	return p.startAsync(r, pendingRequest{callback: func(resp *response, err error) error {
 		value := p.scriptResponse(resp, err, binary, sent)
 		_, err = callback(sobek.Undefined(), p.vm.ToValue(value))
 		return err
-	})
+	}})
 }
 
-func (p *page) startAsync(r *request, callback func(*response, error) error) int {
-	if len(p.pending) >= maxRequests {
-		p.warn("request limit exceeded")
-		return 0
+func (p *page) startAsync(r *request, pending pendingRequest) int {
+	id, err := p.queueRequest(r, pending)
+	if err != nil {
+		p.warn("fetch blocked or failed")
+	}
+	return id
+}
+
+func (p *page) queueRequest(r *request, pending pendingRequest) (int, error) {
+	pending.module = r.script != nil
+	limit := maxRequests
+	if pending.module {
+		limit = p.s.scripts.maxRequests
+	}
+	if len(p.pending) >= limit {
+		count := 0
+		for _, other := range p.pending {
+			if other.module == pending.module {
+				count++
+			}
+		}
+		if count >= limit {
+			if pending.module {
+				return 0, errScriptRequests
+			}
+			return 0, errors.New("request limit exceeded")
+		}
 	}
 	client, req, err := p.turn.prepare(r)
 	if err != nil {
-		p.warn("fetch blocked or failed")
-		return 0
+		return 0, err
 	}
 	loop := &p.s.loop
 	ctx, cancel := context.WithCancel(loop.ctx)
 	p.requestID++
 	id := p.requestID
-	p.pending[id] = pendingRequest{
-		cancel: cancel, callback: callback, budget: p.turn.requestBudget,
-	}
+	pending.cancel, pending.budget = cancel, p.turn.requestBudget
+	p.pending[id] = pending
 	results := p.results
 	ready := r.moduleReady
-	limit := r.timeout
-	if limit == 0 {
-		limit = 30 * time.Second
+	var pull <-chan struct{}
+	if pending.fetch != nil {
+		pull = pending.fetch.pull
+	}
+	timeout := r.timeout
+	if timeout == 0 {
+		timeout = 30 * time.Second
 	}
 	loop.workers.Go(func() {
-		deadline, stop := context.WithTimeout(ctx, limit)
-		defer stop()
+		deadline := ctx
+		if ready == nil {
+			var stop context.CancelFunc
+			deadline, stop = context.WithTimeout(ctx, timeout)
+			defer stop()
+		}
 		result := networkResult{id: id}
 		select {
 		case loop.slots <- struct{}{}:
-			result.response, result.err = executeRequest(deadline, client, req)
+			// Queued imports get their download timeout once a slot opens.
+			if ready != nil {
+				var stop context.CancelFunc
+				deadline, stop = context.WithTimeout(ctx, timeout)
+				defer stop()
+			}
+			if pull != nil {
+				result.err = streamFetch(deadline, client, req, id, pull, results)
+			} else {
+				result.response, result.err = executeRequest(deadline, client, req, r.script)
+			}
 			<-loop.slots
 		case <-deadline.Done():
 			result.err = deadline.Err()
@@ -146,7 +192,7 @@ func (p *page) startAsync(r *request, callback func(*response, error) error) int
 		case <-ctx.Done():
 		}
 	})
-	return id
+	return id, nil
 }
 
 func (p *page) cancelRequest(id int) {
@@ -180,12 +226,17 @@ func (t *turn) complete(result networkResult) error {
 	if !ok {
 		return nil
 	}
-	p.cancelRequest(result.id)
+	if req.fetch == nil || (result.response == nil && result.chunk == nil) {
+		p.cancelRequest(result.id)
+	}
 	// Chained requests spend the original budget even after the action returns.
 	previous := t.requestBudget
 	t.requestBudget = req.budget
 	defer func() { t.requestBudget = previous }()
 	return t.callback(func() error {
+		if req.fetch != nil {
+			return p.deliverFetch(req.fetch, result)
+		}
 		return req.callback(result.response, result.err)
 	})
 }

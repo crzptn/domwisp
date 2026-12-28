@@ -96,7 +96,7 @@ func TestBrowserEnvironment(t *testing.T) {
 	defer ts.Close()
 	cfg.Origin = ts.URL
 	p := do(t, start(t, cfg), Action{Op: "open", URL: "/"})
-	if p.Title != "landscape-primary|1200|390|800|2|24" || p.Text != "Agent/7|TestOS|fr-CA|fr-CA,fr|false||reported" {
+	if p.Title != "landscape-primary|1200|390|800|2|24" || p.Text != "Agent/7|TestOS|fr-CA|fr-CA,fr|false||reported|1,5|10,000" {
 		t.Fatalf("environment mismatch: %+v", p)
 	}
 }

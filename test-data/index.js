@@ -1,6 +1,48 @@
 const byId = id => document.getElementById(id)
 const editor = byId('message')
 const preview = byId('preview')
+editor.addEventListener('input', event => {
+  const focus = editor.matches(':focus-visible') ? ' · Focus visible' : ''
+  byId('edit-result').textContent = (event.inputType || 'Edit') + ' · ' + editor.textContent.length + ' characters' + focus
+}, {capture: true})
+
+function showLocale() {
+  const locale = byId('intl-locale').value
+  const timeZone = byId('intl-zone').value
+  const clock = new Intl.DateTimeFormat(locale, {dateStyle: 'long', timeStyle: 'short', timeZone})
+  const price = new Intl.NumberFormat(locale, {style: 'currency', currency: 'EUR'})
+  const sorter = new Intl.Collator(locale, {numeric: true, sensitivity: 'base'})
+  const files = ['Item 10', 'item 2', 'Item 1'].sort(sorter.compare)
+  const list = new Intl.ListFormat(locale)
+  const relative = new Intl.RelativeTimeFormat(locale, {numeric: 'auto'})
+  const language = new Intl.Locale(Intl.getCanonicalLocales(locale)[0])
+  byId('intl-result').textContent = [
+    clock.format(Date.parse('2025-12-31T15:30:00Z')), price.format(1234.5), list.format(files),
+    relative.format(-1, 'day'), language.baseName
+  ].join(' · ')
+}
+byId('intl-locale').onchange = showLocale
+byId('intl-zone').onchange = showLocale
+showLocale()
+
+byId('dom-update').onclick = () => {
+  const output = byId('dom-result')
+  const old = output.firstChild.nextSibling
+  const end = old.nextSibling
+  const next = document.createElement('span')
+  output.dataset.updateCount++
+  output.classList.toggle('highlight', output.dataset.updateCount % 2 === 1)
+  const style = output.classList.contains('highlight') ? 'highlighted' : 'plain'
+  next.appendChild(document.createTextNode('Update ' + output.dataset.updateCount + ' · ' + style +
+    ' · Stylesheets ' + document.styleSheets.length))
+  output.removeChild(old)
+  output.insertBefore(next, end)
+}
+
+byId('diagnose').onclick = () => {
+  byId('warning-result').textContent = 'Check snapshot warnings for missingDemoMethod.'
+  Promise.resolve().then(() => document.missingDemoMethod())
+}
 
 byId('composer').onsubmit = event => {
   event.preventDefault()
@@ -31,7 +73,9 @@ byId('load').onclick = () => {
 byId('identity').textContent = [
   navigator.userAgent, navigator.platform, navigator.language,
   'Languages ' + navigator.languages.join(', '),
-  'Cookies ' + (navigator.cookieEnabled ? 'enabled' : 'disabled')
+  'Number format ' + (12345.67).toLocaleString(),
+  'Cookies ' + (navigator.cookieEnabled ? 'enabled' : 'disabled'),
+  navigator.onLine ? 'Online' : 'Offline'
 ].join(' · ')
 
 byId('display').textContent = [
@@ -152,7 +196,7 @@ function atFeedBottom() {
   if (items.scrollTop >= feedBottom()) return true
   // At fractional zoom the rounded heights can exceed the actual scroll range.
   const last = items.lastElementChild
-  return last && last.getBoundingClientRect().bottom <= items.getBoundingClientRect().bottom + 1
+  return items.clientHeight > 0 && last && last.getBoundingClientRect().bottom <= items.getBoundingClientRect().bottom + 1
 }
 function showPosition() {
   byId('feed-position').textContent = Math.round(items.scrollTop) + ' / ' + feedBottom() + ' px'
@@ -243,6 +287,17 @@ byId('parallel').onclick = async () => {
   }
 }
 
+byId('load-package').onclick = async () => {
+  const result = byId('package-result')
+  try {
+    const response = await fetch('https://cdn.jsdelivr.net/npm/dayjs@1.11.13/package.json')
+    const info = await response.json()
+    result.textContent = response.type + ' · ' + info.name + ' ' + info.version
+  } catch {
+    result.textContent = 'Package request blocked or unavailable'
+  }
+}
+
 byId('load-cdn').onclick = () => {
   const result = byId('cdn-result')
   const script = document.createElement('script')
@@ -293,15 +348,74 @@ for (const button of views) {
 }
 
 const conversation = byId('conversation')
+const transport = byId('transport')
 const promptField = byId('stream-prompt')
 const streamStatus = byId('stream-status')
 const streamLog = byId('stream-log')
 let stream
 
+transport.onchange = () => {
+  byId('stream-url').textContent = transport.value === 'fetch' ? 'GET /reply' : 'GET /events'
+}
+
+byId('codec-run').onclick = async () => {
+  const output = byId('codec-result')
+  const input = byId('codec-input').value
+  let text = '', size = 0
+  const source = new ReadableStream({
+    start(controller) {
+      for (let i = 0; i < input.length; i++) controller.enqueue(input[i])
+      controller.close()
+    }
+  })
+  await source.pipeThrough(new TextEncoderStream())
+    .pipeThrough(new TransformStream({
+      transform(bytes, controller) {
+        size += bytes.length
+        for (const byte of bytes) controller.enqueue(Uint8Array.of(byte))
+      }
+    }))
+    .pipeThrough(new TextDecoderStream())
+    .pipeTo(new WritableStream({write(chunk) { text += chunk }}))
+  output.textContent = text + ' · ' + size + ' bytes · ' + (text === input ? 'Match' : 'Mismatch')
+}
+
+async function* replyChunks(body) {
+  const decoder = new TextDecoder()
+  for await (const bytes of body) {
+    const text = decoder.decode(bytes, {stream: true})
+    if (text) yield text
+  }
+  const rest = decoder.decode()
+  if (rest) yield rest
+}
+
+async function fetchReply(topic, append, done) {
+  const controller = new AbortController()
+  const signal = controller.signal
+  stream = {close: () => controller.abort()}
+  try {
+    const response = await fetch('/reply?topic=' + topic, {signal})
+    if (!response.ok) throw new Error('Request failed')
+    streamStatus.textContent = 'Streaming'
+    const encoder = new TextEncoder()
+    let count = 0, size = 0
+    for await (const text of replyChunks(response.body)) {
+      if (signal.aborted) return
+      size += encoder.encode(text).length
+      append(text, ++count, size + ' bytes')
+    }
+    if (!signal.aborted) done()
+  } catch {
+    if (!signal.aborted) stopStream('Stream failed')
+  }
+}
+
 function stopStream(reason = 'Stopped') {
   if (!stream) return
   stream.close()
   stream = null
+  transport.disabled = false
   streamStatus.textContent = reason
   const answer = byId('stream-answer')
   if (answer) answer.className = ''
@@ -325,8 +439,9 @@ byId('prompt-form').onsubmit = event => {
   byId('welcome').hidden = true
   byId('stream-send').hidden = true
   byId('stream-stop').hidden = false
+  transport.disabled = true
   byId('stream-hint').hidden = true
-  byId('stream-count').textContent = '0 messages'
+  byId('stream-count').textContent = transport.value === 'fetch' ? '0 bytes' : '0 messages'
   streamLog.textContent = ''
   streamStatus.textContent = 'Connecting…'
   byId('stream-answer')?.removeAttribute('id')
@@ -344,30 +459,154 @@ byId('prompt-form').onsubmit = event => {
   conversation.scrollTop = conversation.scrollHeight
 
   const topic = /haiku|poem/i.test(prompt) ? 'haiku' : /joke/i.test(prompt) ? 'joke' : 'events'
-  stream = new EventSource('/events?topic=' + topic)
-  stream.onopen = () => { streamStatus.textContent = 'Streaming' }
-  stream.onmessage = event => {
+  function append(text, number, progress) {
     if (!answer.id) {
       answer.id = 'stream-answer'
       answer.className = 'streaming'
     }
-    answer.textContent += JSON.parse(event.data)
+    answer.textContent += text
     conversation.scrollTop = conversation.scrollHeight
-    byId('stream-count').textContent = event.lastEventId + (event.lastEventId === '1' ? ' message' : ' messages')
+    byId('stream-count').textContent = progress
     const row = document.createElement('li')
     row.className = 'flex gap-3 py-2.5 wrap-anywhere'
     row.innerHTML = '<span class="min-w-[3ch] text-slate-500"></span><code></code>'
-    row.querySelector('span').textContent = '#' + event.lastEventId
-    row.querySelector('code').textContent = event.data
+    row.querySelector('span').textContent = '#' + number
+    row.querySelector('code').textContent = JSON.stringify(text)
     streamLog.prepend(row)
     if (streamLog.children.length > 10) streamLog.children[10].remove()
   }
-  stream.addEventListener('done', () => {
+  function done() {
     stopStream()
     streamStatus.innerHTML = '<span id="stream-done">Complete</span>'
-  })
+  }
+  if (transport.value === 'fetch') {
+    fetchReply(topic, append, done)
+    return
+  }
+  stream = new EventSource('/events?topic=' + topic)
+  stream.onopen = () => { streamStatus.textContent = 'Streaming' }
+  stream.onmessage = event => {
+    const number = event.lastEventId
+    append(JSON.parse(event.data), number, number + (number === '1' ? ' message' : ' messages'))
+  }
+  stream.addEventListener('done', done)
   stream.onerror = () => {
     if (stream.readyState === EventSource.CLOSED) stopStream('Stream failed')
     else streamStatus.textContent = 'Reconnecting…'
   }
+}
+
+byId('run-checks').onclick = async () => {
+  const results = byId('check-result')
+  const report = value => { results.textContent += ' · ' + value }
+  results.textContent = (window.top === window ? 'Top page' : 'Frame') + ' ' + document.visibilityState
+  const sample = byId('check-sample')
+  sample.replaceChildren()
+  const measure = new PerformanceObserver((entries, observer) => {
+    for (const entry of entries.getEntriesByName('checks')) {
+      report(entry.duration.toFixed(1) + ' ms')
+      observer.disconnect()
+    }
+  })
+  measure.observe({entryTypes: ['measure']})
+  performance.mark('begin-checks')
+  const detached = document.implementation.createHTMLDocument('Preview')
+  detached.body.innerHTML = '<div></div>'
+  const box = document.importNode(detached.body.firstElementChild, true)
+  sample.insertAdjacentElement('beforeend', box)
+  report(detached.title + ' imported')
+  const changes = new MutationObserver((records, observer) => {
+    observer.disconnect()
+    report(records.length + ' mutations')
+  })
+  changes.observe(box, {attributes: true, childList: true})
+  const size = new ResizeObserver(([entry], observer) => {
+    observer.disconnect()
+    report('Width ' + entry.contentRect.width + 'px')
+  })
+  size.observe(box)
+  const visible = new IntersectionObserver(([entry], observer) => {
+    observer.disconnect()
+    report(entry.isIntersecting ? 'In viewport' : 'Outside viewport')
+  })
+  visible.observe(box)
+  box.style.width = '96px'
+  box.style.display = 'block'
+  box.toggleAttribute('data-ready', true)
+  report(box.getAttributeNode('data-ready').name + ' ' + getComputedStyle(box).display)
+
+  const preview = detached.createRange()
+  preview.selectNode(detached.body)
+  const fragment = preview.createContextualFragment('<span>Ready</span><span> to chat</span>')
+  const walker = detached.createTreeWalker(fragment, NodeFilter.SHOW_ELEMENT)
+  const serializer = new XMLSerializer()
+  const template = document.createElement('template')
+  let markup = ''
+  for (let part = walker.firstChild(); part; part = walker.nextSibling()) {
+    markup += serializer.serializeToString(part)
+  }
+  template.innerHTML = markup
+  box.append(template.content.cloneNode(true))
+  report('Template ' + box.textContent)
+  const text = document.createNodeIterator(box, NodeFilter.SHOW_TEXT).nextNode()
+  const range = document.createRange()
+  range.selectNodeContents(text)
+  const selected = getSelection()
+  selected.removeAllRanges()
+  selected.addRange(range)
+  report('Selected ' + selected.toString())
+  selected.removeAllRanges()
+  const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+  icon.setAttribute('width', '12')
+  icon.setAttribute('height', '12')
+  const dot = document.createElementNS(icon.namespaceURI, 'circle')
+  dot.setAttributeNS(null, 'r', '5')
+  dot.setAttribute('cx', '6')
+  dot.setAttribute('cy', '6')
+  icon.append(dot)
+  box.querySelector(':scope > span').after(icon)
+  const badge = document.createElement('span')
+  box.append(badge)
+  const shadow = badge.attachShadow({mode: 'open'})
+  const sheet = new CSSStyleSheet()
+  sheet.replaceSync('span {color: green}')
+  shadow.adoptedStyleSheets = [sheet]
+  shadow.innerHTML = '<span>OK</span>'
+  if (text.compareDocumentPosition(icon) & Node.DOCUMENT_POSITION_FOLLOWING) {
+    report('SVG ' + icon.localName + ' · shadow ' + shadow.textContent)
+  }
+
+  const log = document.createElement('div')
+  log.style.cssText = 'height: 24px; overflow-y: auto'
+  log.innerHTML = '<div style="height:24px">First item</div><div style="height:24px">Last item</div>'
+  sample.appendChild(log)
+  log.lastElementChild.scrollIntoView({block: 'end', container: 'nearest'})
+  report('Scrolled ' + log.scrollTop + 'px')
+
+  const link = document.createElement('link')
+  link.rel = 'stylesheet'
+  link.href = '/index.css'
+  link.onload = () => { report('Stylesheet loaded'); link.remove() }
+  link.onerror = () => { report('Stylesheet failed'); link.remove() }
+  document.head.appendChild(link)
+
+  const channel = new MessageChannel()
+  channel.port1.onmessage = event => {
+    report('Message ' + atob(event.data))
+    channel.port1.close()
+    channel.port2.close()
+    performance.measure('checks', 'begin-checks')
+    performance.clearMarks('begin-checks')
+    performance.clearMeasures('checks')
+  }
+  const id = crypto.randomUUID()
+  const headers = new Headers({'X-Check': id})
+  const request = new Request(location.href, {headers})
+  const reply = Response.json({id: request.headers.get('x-check')})
+  if ((await reply.clone().json()).id === id && (await reply.json()).id === id) {
+    report('UUID round trip · ' + crypto.getRandomValues(new Uint8Array(8)).length + ' random bytes')
+  }
+  const reason = AbortSignal.abort().reason
+  if (reason instanceof DOMException) report(reason.name)
+  channel.port2.postMessage(btoa('delivered'))
 }

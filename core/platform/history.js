@@ -21,9 +21,7 @@ function readHistoryState() {
 let historyState = readHistoryState()
 
 function historyError(name) {
-  const error = new Error(name)
-  error.name = name
-  return error
+  return new DOMException(name, name)
 }
 
 function updateHistory(state, input, replace) {

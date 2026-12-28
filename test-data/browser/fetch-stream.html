@@ -1,0 +1,18 @@
+<!doctype html>
+<p></p>
+<script type="module">
+  import {parts} from './parts.js'
+  const output = document.querySelector('p')
+  const response = await fetch('/stream')
+  document.title = [response.headers.get('X-Reply'), response.headers.has('set-cookie'), response.bodyUsed].join('|')
+  for await (const part of parts(response.body)) {
+    output.textContent += part
+    output.id = 'partial'
+  }
+  try {
+    await response.text()
+  } catch (error) {
+    document.title += '|' + response.bodyUsed + '|' + error.name
+  }
+  output.id = 'finished'
+</script>

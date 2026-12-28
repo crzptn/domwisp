@@ -28,12 +28,16 @@ type Config struct {
 	Uploads       UploadConfig
 }
 
-// JavaScriptConfig sets the session clock and limits concurrent page requests.
+// JavaScriptConfig sets the session clock and request limits.
 // Timers defaults to "virtual". Use "real" to run timers between actions.
+// Classic scripts and module imports share the script limits per action.
 type JavaScriptConfig struct {
-	ScriptOrigins         []string `json:"scriptOrigins"` // Additional HTTPS origins for classic scripts on the primary site.
+	ScriptOrigins         []string `json:"scriptOrigins"`  // Additional HTTPS origins for scripts on the primary site.
+	RequestOrigins        []string `json:"requestOrigins"` // Public HTTPS origins for cookie-free fetch and XHR on the primary site.
 	Timers                string   `json:"timers"`
 	MaxConcurrentRequests int      `json:"maxConcurrentRequests"` // Zero uses six.
+	MaxScriptRequests     int      `json:"maxScriptRequests"`     // Zero uses 128.
+	MaxScriptBytes        int64    `json:"maxScriptBytes"`        // Zero uses 32 MiB after decompression.
 }
 
 // UploadConfig grants file access to explicit upload actions on the primary
@@ -145,6 +149,11 @@ func (cfg *Config) resolve() error {
 	js.MaxConcurrentRequests = cmp.Or(js.MaxConcurrentRequests, 6)
 	if js.MaxConcurrentRequests < 1 || js.MaxConcurrentRequests > maxRequests {
 		return fmt.Errorf("javascript.maxConcurrentRequests must be 1 to %d", maxRequests)
+	}
+	js.MaxScriptRequests = cmp.Or(js.MaxScriptRequests, 128)
+	js.MaxScriptBytes = cmp.Or(js.MaxScriptBytes, 32<<20)
+	if js.MaxScriptRequests < 0 || js.MaxScriptBytes < 0 {
+		return errors.New("javascript.maxScriptRequests and maxScriptBytes must be nonnegative")
 	}
 	cfg.Uploads.MaxSize = cmp.Or(cfg.Uploads.MaxSize, 10<<20)
 	if cfg.Uploads.MaxSize < 0 || cfg.Uploads.MaxSize > math.MaxInt-maxBody {

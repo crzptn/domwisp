@@ -5,6 +5,7 @@ go 1.27.0
 require (
 	github.com/andybalholm/cascadia v1.3.5
 	github.com/coder/websocket v1.8.17
+	github.com/evanw/esbuild v0.28.2
 	github.com/grafana/sobek v0.0.0-20261214135830-32fe722227d3
 	github.com/nationallibraryofnorway/whatwg-url v0.9.2
 	github.com/spf13/cobra v1.10.2
@@ -18,4 +19,5 @@ require (
 	github.com/go-sourcemap/sourcemap v2.1.4+incompatible // indirect
 	github.com/google/pprof v0.0.0-20230207041349-798e818bf904 // indirect
 	github.com/inconshreveable/mousetrap v1.1.0 // indirect
+	golang.org/x/sys v0.51.0 // indirect
 )

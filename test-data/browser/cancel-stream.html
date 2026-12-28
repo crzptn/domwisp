@@ -1,0 +1,17 @@
+<!doctype html>
+<button>Cancel</button>
+<script>
+  const signal = new AbortController()
+  fetch('/stream', {signal: signal.signal}).then(async response => {
+    const reader = response.body.getReader()
+    const button = document.querySelector('button')
+    button.onclick = () => location.search === '?reader' ? reader.cancel() : signal.abort()
+    button.id = 'ready'
+    try {
+      const result = await reader.read()
+      document.title = result.done ? 'closed' : 'unexpected data'
+    } catch (error) {
+      document.title = error.name
+    }
+  })
+</script>

@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"crypto/rand"
 	"embed"
 	"encoding/base64"
 	"errors"
@@ -16,7 +17,7 @@ import (
 	"golang.org/x/net/html"
 )
 
-//go:embed platform/*.js
+//go:embed platform/*.js platform/third_party/*.js
 var platform embed.FS
 
 // Sobek programs are immutable and reusable across isolated runtimes.
@@ -28,9 +29,12 @@ func compilePlatform() *sobek.Program {
 	var src strings.Builder
 	src.WriteString("(function (host, root, url) {\n")
 	for _, file := range []string{
-		"events.js", "dom.js", "url.js", "location.js", "storage.js", "screen.js",
-		"timers.js", "formdata.js", "structured_clone.js", "history.js", "abort.js",
-		"fetch.js", "xhr.js", "websocket.js", "eventsource.js", "keyboard.js", "scroll.js", "window.js",
+		"events.js", "mutations.js", "nodes.js", "attributes.js", "style.js", "dom.js",
+		"selection.js", "traversal.js", "xml.js", "resize.js", "url.js", "location.js", "storage.js", "screen.js",
+		"timers.js", "performance.js", "crypto.js", "formdata.js", "structured_clone.js", "messaging.js", "history.js", "abort.js",
+		"third_party/web-streams-polyfill.js", "encoding.js",
+		"intl.js", "intl_number.js", "intl_datetime.js", "relative_time.js",
+		"headers.js", "fetch.js", "xhr.js", "websocket.js", "eventsource.js", "keyboard.js", "scroll.js", "window.js",
 	} {
 		code, err := platform.ReadFile("platform/" + file)
 		if err != nil {
@@ -52,8 +56,10 @@ type page struct {
 	sources          map[int]pageSource
 	results          chan networkResult
 	requestID        int
+	imports          importMap
 	modules          map[string]*moduleFile
 	moduleURLs       map[sobek.ModuleRecord]*url.URL
+	importsStarted   map[sobek.ModuleRecord]bool
 	startedScripts   map[*html.Node]bool
 	scriptQueue      []*html.Node
 	currentScript    *html.Node
@@ -62,10 +68,13 @@ type page struct {
 	url              *url.URL
 	status           int
 	vm               *sobek.Runtime
+	diagnostics      diagnostics
 	dispatch         sobek.Callable
 	ids              map[*html.Node]int
 	nodes            map[int]*html.Node
 	refs             map[int]*html.Node
+	templates        map[*html.Node]*html.Node
+	templateHosts    map[*html.Node]*html.Node
 	files            map[*html.Node][]formField
 	warnings         []string
 
@@ -78,7 +87,7 @@ type page struct {
 func newPage(s *Session, doc *html.Node, r *response) *page {
 	vm := sobek.New()
 	vm.SetParserOptions(parser.WithDisableSourceMaps)
-	vm.SetMaxCallStackSize(512)
+	vm.SetMaxCallStackSize(2048)
 	p := &page{
 		clock:          pageClock{started: time.Now(), real: s.loop.real, timers: make(map[int]pageTimer)},
 		startedScripts: make(map[*html.Node]bool),
@@ -86,9 +95,11 @@ func newPage(s *Session, doc *html.Node, r *response) *page {
 		sources:        make(map[int]pageSource),
 		pending:        make(map[int]pendingRequest), results: make(chan networkResult),
 		s: s, doc: doc, url: r.url, status: r.status, vm: vm,
-		ids: make(map[*html.Node]int), nodes: make(map[int]*html.Node), refs: make(map[int]*html.Node),
+		diagnostics: newDiagnostics(vm),
+		ids:         make(map[*html.Node]int), nodes: make(map[int]*html.Node), refs: make(map[int]*html.Node),
 	}
 	vm.SetTimeSource(func() time.Time { return p.clock.started.Add(p.clock.now()) })
+	p.detachTemplates(doc)
 	p.initModules()
 	return p
 }
@@ -123,7 +134,7 @@ func (p *page) node(id int) *html.Node {
 }
 
 func (p *page) warn(msg string) {
-	if !slices.Contains(p.warnings, msg) {
+	if len(p.warnings) < maxWarnings && !slices.Contains(p.warnings, msg) {
 		p.warnings = append(p.warnings, msg)
 	}
 }
@@ -131,21 +142,14 @@ func (p *page) warn(msg string) {
 func (p *page) withTurn(t *turn, run func() error) error {
 	p.turn, p.next, p.failure = t, nil, nil
 	defer func() { p.turn = nil }()
-	// Surface asynchronous script failures without exposing rejection data.
-	unhandled := make(map[*sobek.Promise]bool)
+	p.diagnostics.unhandled = make(map[*sobek.Promise]bool)
 	p.vm.SetPromiseRejectionTracker(func(promise *sobek.Promise, op sobek.PromiseRejectionOperation) {
 		if op == sobek.PromiseRejectionReject {
-			unhandled[promise] = true
+			p.diagnostics.unhandled[promise] = true
 		} else {
-			delete(unhandled, promise)
+			delete(p.diagnostics.unhandled, promise)
 		}
 	})
-	defer func() {
-		p.vm.SetPromiseRejectionTracker(nil)
-		if len(unhandled) > 0 {
-			p.warn("unhandled promise rejection")
-		}
-	}()
 	interrupted := make(chan struct{})
 	stop := context.AfterFunc(t.ctx, func() {
 		p.vm.Interrupt("deadline")
@@ -156,6 +160,16 @@ func (p *page) withTurn(t *turn, run func() error) error {
 			<-interrupted
 			p.vm.ClearInterrupt()
 		}
+	}()
+	defer func() {
+		p.vm.SetPromiseRejectionTracker(nil)
+		for promise := range p.diagnostics.unhandled {
+			if t.ctx.Err() != nil || len(p.warnings) >= maxWarnings {
+				break
+			}
+			p.warn(p.describeJS("unhandled promise rejection", promise.Result()))
+		}
+		p.diagnostics.unhandled = nil
 	}()
 	err := run()
 	// Return through Sobek between tasks so promise callbacks run first.
@@ -172,7 +186,7 @@ func (p *page) withTurn(t *turn, run func() error) error {
 		var result sobek.Value
 		result, err = p.dispatch(sobek.Undefined(), p.vm.ToValue("task"))
 		if err != nil {
-			err = errors.New("JavaScript task failed")
+			err = p.scriptError("JavaScript task failed", err)
 			break
 		}
 		if !result.ToBoolean() {
@@ -199,7 +213,7 @@ func (p *page) scrollStep(t *turn, ref int, a Action) (bool, error) {
 	err := p.withTurn(t, func() error {
 		v, err := p.dispatch(sobek.Undefined(), p.vm.ToValue("scroll"), p.vm.ToValue(ref), p.vm.ToValue(a.Direction), p.vm.ToValue(a.Amount))
 		if err != nil {
-			return errors.New("JavaScript scroll failed")
+			return p.scriptError("JavaScript scroll failed", err)
 		}
 		moved = v.ToBoolean()
 		return nil
@@ -241,7 +255,9 @@ func (p *page) act(a Action) error {
 			default:
 				return ErrTarget
 			}
-		case n.Data == "textarea" || editable(n):
+		case editable(n):
+			arg = a.Value
+		case n.Data == "textarea":
 			replaceChildren(n, &html.Node{Type: html.TextNode, Data: a.Value})
 		default:
 			return ErrTarget
@@ -254,7 +270,7 @@ func (p *page) act(a Action) error {
 	if p.next == nil && p.failure == nil {
 		_, err := p.dispatch(sobek.Undefined(), p.vm.ToValue(a.Op), p.vm.ToValue(a.Ref), p.vm.ToValue(arg))
 		if err != nil {
-			return errors.New("JavaScript event failed")
+			return p.scriptError("JavaScript event failed", err)
 		}
 	}
 	return nil
@@ -309,6 +325,8 @@ func (p *page) bindings() map[string]any {
 	return map[string]any{
 		"userAgent": b.UserAgent, "platform": b.Platform,
 		"language": b.Language, "languages": b.Languages,
+		"locale": parseLocale, "collator": newCollator,
+		"numberSymbols": numberSymbols, "timeZone": timeZone,
 		"cookieEnabled": !profile.cookiesDisabled,
 		"screenWidth":   screen.Width, "screenHeight": screen.Height,
 		"colorDepth": screen.ColorDepth, "devicePixelRatio": screen.DevicePixelRatio,
@@ -319,6 +337,13 @@ func (p *page) bindings() map[string]any {
 		"storage":    profile.storage,
 		"cookie":     func() string { return profile.documentCookie(p.url) },
 		"setCookie":  func(raw string) { profile.setDocumentCookie(p.url, raw) },
+		"matches": func(id int, selector string) bool {
+			m, err := compileSelector(selector)
+			if err != nil {
+				panic(p.vm.NewTypeError("invalid selector"))
+			}
+			return m(p.node(id))
+		},
 		"query": func(id int, selector string) []int {
 			m, err := compileSelector(selector)
 			if err != nil {
@@ -330,55 +355,49 @@ func (p *page) bindings() map[string]any {
 			}
 			return ids
 		},
-		"byID": func(key string) int {
-			for n := range p.doc.Descendants() {
+		"byID": func(id int, key string) int {
+			for n := range p.node(id).Descendants() {
 				if key != "" && n.Type == html.ElementNode && attr(n, "id") == key {
 					return p.id(n)
 				}
 			}
 			return 0
 		},
-		"parent":   func(id int) int { return p.id(p.node(id).Parent) },
-		"tag":      func(id int) string { return p.node(id).Data },
-		"editable": func(id int) bool { return editable(p.node(id)) },
-		"tabOrder": p.tabOrder,
-		"disabled": func(id int) bool { return disabled(p.node(id)) },
+		"nodeType":  p.nodeType,
+		"first":     func(id int) int { return p.id(p.node(id).FirstChild) },
+		"last":      func(id int) int { return p.id(p.node(id).LastChild) },
+		"previous":  func(id int) int { return p.id(p.node(id).PrevSibling) },
+		"next":      func(id int) int { return p.id(p.node(id).NextSibling) },
+		"parent":    func(id int) int { return p.id(p.node(id).Parent) },
+		"tag":       func(id int) string { return p.node(id).Data },
+		"namespace": func(id int) string { return p.node(id).Namespace },
+		"editable":  func(id int) bool { return editable(p.node(id)) },
+		"tabOrder":  p.tabOrder,
+		"disabled":  func(id int) bool { return disabled(p.node(id)) },
 		"selectedIndex": func(id int) int {
 			return slices.IndexFunc(options(p.node(id)), func(o Option) bool { return o.Selected })
 		},
 		"currentScript": func() int { return p.id(p.currentScript) },
-		"create":        func(tag string) int { return p.id(element(tag)) },
-		"children": func(id int) []int {
-			ids := []int{}
-			for n := range p.node(id).ChildNodes() {
-				if n.Type == html.ElementNode {
-					ids = append(ids, p.id(n))
-				}
+		"create": func(tag, namespace string) int {
+			n := element(tag)
+			if namespace != "" {
+				n.Data, n.Namespace = tag, namespace
 			}
-			return ids
+			return p.id(n)
 		},
-		"insert": func(parent, child int, prepend bool) {
-			n, c := p.node(parent), p.node(child)
-			for a := n; a != nil; a = a.Parent {
-				if a == c {
-					panic(p.vm.NewTypeError("DOM cycle"))
-				}
+		"createText":      func(value string) int { return p.id(&html.Node{Type: html.TextNode, Data: value}) },
+		"createComment":   func(value string) int { return p.id(&html.Node{Type: html.CommentNode, Data: value}) },
+		"createFragment":  func() int { return p.id(&html.Node{Type: html.DocumentNode}) },
+		"templateContent": func(id int) int { return p.id(p.templateContent(p.node(id))) },
+		"children":        p.childIDs,
+		"insert":          p.insertNode,
+		"remove":          p.removeNode,
+		"attributeNames": func(id int) []string {
+			var keys []string
+			for _, a := range p.node(id).Attr {
+				keys = append(keys, a.Key)
 			}
-			if c.Parent != nil {
-				c.Parent.RemoveChild(c)
-			}
-			if prepend {
-				n.InsertBefore(c, n.FirstChild)
-			} else {
-				n.AppendChild(c)
-			}
-			p.queueScript(c)
-		},
-		"remove": func(id int) {
-			n := p.node(id)
-			if n.Parent != nil {
-				n.Parent.RemoveChild(n)
-			}
+			return keys
 		},
 		"get": func(id int, k string) any {
 			n := p.node(id)
@@ -390,13 +409,26 @@ func (p *page) bindings() map[string]any {
 		"set": func(id int, k, v string) {
 			n := p.node(id)
 			set(n, k, v)
-			if k == "src" {
+			if n.Data == "link" && (k == "href" || k == "rel") {
+				delete(p.startedScripts, n)
+				p.queueScript(n)
+			} else if k == "src" {
 				p.queueScript(n)
 			}
 		},
-		"unset":   func(id int, k string) { remove(p.node(id), k) },
-		"text":    func(id int) string { return textContent(p.node(id)) },
-		"setText": func(id int, text string) { replaceChildren(p.node(id), &html.Node{Type: html.TextNode, Data: text}) },
+		"unset": func(id int, k string) { remove(p.node(id), k) },
+		"text": func(id int) string {
+			n := p.node(id)
+			if n.Type == html.CommentNode {
+				return n.Data
+			}
+			return textContent(n)
+		},
+		"setText": p.setNodeText,
+		"clone": func(id int) int {
+			n := p.node(id)
+			return p.id(&html.Node{Type: n.Type, Data: n.Data, DataAtom: n.DataAtom, Namespace: n.Namespace, Attr: slices.Clone(n.Attr)})
+		},
 		"markup": func(id int) string {
 			var out strings.Builder
 			for child := range p.node(id).ChildNodes() {
@@ -418,14 +450,24 @@ func (p *page) bindings() map[string]any {
 			default:
 				panic(p.vm.NewTypeError("invalid insertion position"))
 			}
-			if n == nil || n.Type != html.ElementNode {
+			context := n
+			if n != nil && n.Type == html.DocumentNode && n != p.doc {
+				context = element("div")
+			}
+			if context == nil || context.Type != html.ElementNode {
 				panic(p.vm.NewTypeError("missing insertion context"))
 			}
-			nodes, err := html.ParseFragment(strings.NewReader(src), n)
+			nodes, err := html.ParseFragment(strings.NewReader(src), context)
 			if err != nil {
 				panic(p.vm.NewTypeError("cannot parse fragment"))
 			}
+			for _, child := range nodes {
+				p.detachTemplates(child)
+			}
 			if position == "replace" {
+				if isTemplate(n) {
+					n = p.templateContent(n)
+				}
 				replaceChildren(n, nodes...)
 			} else {
 				for _, child := range nodes {
@@ -478,6 +520,9 @@ func (p *page) bindings() map[string]any {
 			}
 		},
 		"fetch":          p.scriptRequest,
+		"startFetch":     p.startFetch,
+		"pullFetch":      p.pullFetch,
+		"bufferFetch":    p.bufferFetch,
 		"openSocket":     p.openSocket,
 		"sendSocket":     p.sendSocket,
 		"closeSocket":    p.closeSocket,
@@ -488,6 +533,7 @@ func (p *page) bindings() map[string]any {
 		"cancelRequest":  p.cancelRequest,
 		"setTimer":       p.setTimer,
 		"clearTimer":     func(id int) { delete(p.clock.timers, id) },
+		"timeOrigin":     float64(p.clock.started.UnixMilli()),
 		"now":            func() float64 { return float64(p.clock.now()) / float64(time.Millisecond) },
 		"packBytes":      func(buf sobek.ArrayBuffer) string { return base64.StdEncoding.EncodeToString(buf.Bytes()) },
 		"unpackBytes": func(data string) sobek.ArrayBuffer {
@@ -497,7 +543,16 @@ func (p *page) bindings() map[string]any {
 			}
 			return p.vm.NewArrayBuffer(buf)
 		},
+		"randomBytes": func(n int) sobek.ArrayBuffer {
+			if n < 0 || n > 65536 {
+				panic(p.vm.NewTypeError("invalid random byte count"))
+			}
+			b := make([]byte, n)
+			rand.Read(b)
+			return p.vm.NewArrayBuffer(b)
+		},
 		"encodeText": func(text string) sobek.ArrayBuffer { return p.vm.NewArrayBuffer([]byte(text)) },
+		"decodeUTF8": p.decodeUTF8,
 		"decodeText": func(data []byte) string { return string(data) },
 		"clearFiles": func(id int) { delete(p.files, p.node(id)) },
 		"formFields": func(form, button int) []formField {

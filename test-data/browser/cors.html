@@ -1,0 +1,22 @@
+<!doctype html>
+<p></p>
+<script>
+  const api = 'https://api.app.example/'
+  const send = endpoint => fetch(api + endpoint, {
+    method: 'POST', headers: {'Content-Type': 'application/json', 'X-Action': 'save'},
+    body: '{"draft":"hello"}'
+  }).then(async r => [r.type, await r.text(), r.headers.get('x-id'), r.headers.has('x-private')].join('/'))
+  const xhr = new XMLHttpRequest()
+  const read = new Promise((resolve, reject) => {
+    xhr.onload = () => resolve(xhr.responseText)
+    xhr.onerror = reject
+  })
+  xhr.open('GET', api + 'read')
+  xhr.send()
+  const denied = p => p.then(() => 'exposed', () => 'blocked')
+  Promise.all([
+    read, send('save').catch(() => 'blocked'), denied(send('denied')),
+    denied(fetch(api + 'wrong')), denied(fetch(api + 'redirect')),
+    denied(fetch('https://other.example/')), denied(fetch(api + 'credentials', {credentials: 'include'}))
+  ]).then(results => { document.querySelector('p').textContent = results.join('|') })
+</script>

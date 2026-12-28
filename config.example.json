@@ -1,6 +1,6 @@
 {
   "browser": {
-    "userAgent": "domwisp/0.1",
+    "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/149.0.0.0 Safari/537.36",
     "platform": "Linux x86_64",
     "language": "en-US",
     "languages": ["en-US", "en"],
@@ -8,8 +8,11 @@
   },
   "javascript": {
     "scriptOrigins": ["https://cdn.jsdelivr.net"],
+    "requestOrigins": [],
     "timers": "virtual",
-    "maxConcurrentRequests": 6
+    "maxConcurrentRequests": 6,
+    "maxScriptRequests": 512,
+    "maxScriptBytes": 33554432
   },
   "screen": {
     "width": 1920,

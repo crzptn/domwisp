@@ -21,6 +21,7 @@ header { grid-column: 1 / -1; padding: 20px 0 }
 .panels { display: grid; grid-template-columns: 1fr 1.7fr 1fr; grid-template-rows: minmax(0,1fr); gap: 16px }
 .panels > * { min-width: 0; min-height: 0 }
 aside { overflow-y: scroll; scrollbar-gutter: stable }
+#dom-result.highlight { color: #2156d6; font-weight: 600 }
 aside::-webkit-scrollbar { width: 10px }
 aside::-webkit-scrollbar-thumb { border: 2px solid white; border-radius: 8px; background: #bbc8da }
 aside > *, .panel-header, .panel-footer { padding: 18px 20px }

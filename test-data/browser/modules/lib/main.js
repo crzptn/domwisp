@@ -1,4 +1,6 @@
-import increment, {count} from './state.js'
+import increment, {count} from 'counter'
+import './first.js'
+import './second.js'
 export const name = 'counter'
 increment()
 document.querySelector('p').textContent = [

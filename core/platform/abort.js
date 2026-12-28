@@ -21,7 +21,7 @@ class AbortController {
     const state = signalStates.get(this.signal)
     if (state.aborted) return
     state.aborted = true
-    state.reason = reason === undefined ? Object.assign(new Error('Request aborted'), {name: 'AbortError'}) : reason
+    state.reason = reason === undefined ? new DOMException('Request aborted', 'AbortError') : reason
     for (const cancel of state.cancel) cancel(state.reason)
     state.cancel.clear()
     this.signal.dispatchEvent(new Event('abort'))

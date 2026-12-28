@@ -1,0 +1,35 @@
+<!doctype html>
+<div hidden></div>
+<p></p>
+<script>
+  const box = document.querySelector('div')
+  const result = document.querySelector('p')
+  const channel = new MessageChannel()
+  const data = {label: 'ready', width: 42}
+  channel.port2.postMessage(data)
+  data.label = 'mutated'
+  const changes = []
+  const visibility = new IntersectionObserver(([entry]) => {
+    changes.push(entry.isIntersecting)
+    if (entry.isIntersecting) {
+      visibility.disconnect()
+      performance.measure('reveal', 'start')
+      box.hidden = true
+    }
+  })
+  visibility.observe(box)
+  const sizes = []
+  new ResizeObserver(([entry]) => sizes.push(entry.contentRect.width)).observe(box)
+  new PerformanceObserver(events => {
+    const [entry] = events.getEntriesByName('reveal')
+    result.textContent = [box.dataset.label, entry.duration, changes, sizes].join('|')
+  }).observe({type: 'measure'})
+  performance.mark('start')
+  setTimeout(() => {
+    channel.port1.onmessage = e => {
+      box.dataset.label = e.data.label
+      box.style.width = e.data.width + 'px'
+      box.hidden = false
+    }
+  }, 40)
+</script>

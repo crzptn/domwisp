@@ -11,6 +11,65 @@ import (
 	"testing"
 )
 
+func TestIntl(t *testing.T) {
+	s, p := openFixture(t, "intl.html")
+	if len(p.Warnings) > 0 {
+		t.Fatalf("page failed: %+v", p)
+	}
+	for selector, want := range map[string]string{
+		"#order":    "file1,File2,file10|0|true|true",
+		"#prices":   "1.234,57 €|minusSign,integer,group,integer,decimal,fraction,literal,currency|36%|0|1.01",
+		"#dates":    "en-GB|01:59|03:00|03|January 1, 2026|janvier 1970",
+		"#relative": "gestern, heute und in 2 Tagen|UTC",
+		"#invalid":  "RangeError|RangeError|TypeError|RangeError",
+	} {
+		if got := do(t, s, Action{Op: "snapshot", Selector: selector}).Text; got != want {
+			t.Errorf("%s: got %q, want %q", selector, got, want)
+		}
+	}
+}
+
+func TestQueuedMessageRevealsElement(t *testing.T) {
+	s, _ := openFixture(t, "observed-message.html")
+	p := do(t, s, Action{Op: "wait", MS: 40})
+	if p.Text != "ready|40|false,true|0,42" || len(p.Warnings) != 0 {
+		t.Fatalf("delayed message and visibility changes: %+v", p)
+	}
+}
+
+func TestRenderReplyFromDetachedDocument(t *testing.T) {
+	s, _ := openFixture(t, "render-reply.html")
+	do(t, s, Action{Op: "waitFor", Selector: "article strong", Timeout: 1000})
+	p := do(t, s, Action{Op: "snapshot", Selector: "article"})
+	if p.Text != "Go & JS 1 < 2" || len(p.Warnings) != 0 {
+		t.Fatalf("rendered reply: %+v", p)
+	}
+}
+
+func TestDOMUpdate(t *testing.T) {
+	s, p := openFixture(t, "dom-update.html")
+	ref := controlRef(t, p, "button", "Move")
+	do(t, s, Action{Op: "click", Ref: ref})
+	p = do(t, s, Action{Op: "snapshot", Selector: "main.ready.active.selected[data-route-name=inbox]:not([data-old])"})
+	if p.Text != "Ready Move" || controlRef(t, p, "button", "Move") != ref {
+		t.Fatalf("fragment insertion: %+v", p)
+	}
+	p = do(t, s, Action{Op: "click", Ref: ref})
+	if p.Title != "done|currentPage,routeName|ready|ready|active|selected" || len(p.Warnings) != 0 {
+		t.Fatalf("moved listener and live attributes: %+v", p)
+	}
+}
+
+func TestScriptWarnings(t *testing.T) {
+	_, p := openFixture(t, "script-warnings.html")
+	warnings := strings.Join(p.Warnings, " ")
+	if p.Title != "Safe" || !strings.Contains(warnings, "missing method missingAPI") ||
+		strings.Count(warnings, "MissingWidget is not defined") != 1 || !strings.Contains(warnings, "https://cdn.example") {
+		t.Fatalf("script diagnostics: %+v", p)
+	}
+	checkRedaction(t, p, "private")
+}
+
 func TestMultipartRequests(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /", fixture(t, "multipart.html"))
@@ -129,6 +188,10 @@ func TestScrollDispatch(t *testing.T) {
 	p = do(t, s, Action{Op: "scroll", Direction: "up", Amount: 1000})
 	if p.Title != "0" || p.ScrollY != 0 || p.Text != "Feed 150" {
 		t.Fatalf("scroll to start: %+v", p)
+	}
+	p = do(t, s, Action{Op: "click", Selector: "#feed"})
+	if p.ScrollY != 0 || p.Text != "Feed 720" {
+		t.Fatalf("scrollIntoView should move only the feed: %+v", p)
 	}
 }
 

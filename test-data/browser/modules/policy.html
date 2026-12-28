@@ -1,11 +1,15 @@
 <!doctype html>
 <p></p>
+<script type="importmap">
+  {"imports":{"tracker":"https://blocked.example/script.js?token=private", "/denied.js":null, "lib/":"./safe/"}}
+</script>
+<script type="module">import 'tracker'</script>
 <script type="module">export const {key: alias} = {key: 1}</script>
 <script type="module" src="https://cdn.app.example/lib.js"></script>
 <script type="module" src="https://cdn.app.example/lib.js" integrity="sha384-AAAA"></script>
 <script type="module">
   const log = []
-  for (const name of ['https://blocked.example/script.js', 'file:///not-a-module.js', 'package', '/plain']) {
+  for (const name of ['https://blocked.example/script.js', 'file:///not-a-module.js', 'package', '/plain', '/denied.js', 'lib/../outside.js']) {
     try {
       await import(name)
       log.push('unexpected')

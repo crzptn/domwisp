@@ -68,6 +68,7 @@ Each field uses the first available value in this order.
 | `--platform` | `DOMWISP_PLATFORM` | `browser.platform` |
 | `--language` | `DOMWISP_LANGUAGE` | `browser.language` |
 | `--script-origin` | `DOMWISP_SCRIPT_ORIGIN` | `javascript.scriptOrigins` |
+| `--request-origin` | `DOMWISP_REQUEST_ORIGIN` | `javascript.requestOrigins` |
 | `--timers` | `DOMWISP_TIMERS` | `javascript.timers` |
 | `--max-concurrent-requests` | `DOMWISP_MAX_CONCURRENT_REQUESTS` | `javascript.maxConcurrentRequests` |
 | `--allow-post` | `DOMWISP_ALLOW_POST` | `navigation.allowPost` |
@@ -90,6 +91,7 @@ then call `domwisp.New(cfg)`.
 
 HTTP requests and `navigator` share the user agent and language preferences.
 `browser.language` comes first in `navigator.languages` and `Accept-Language`.
+Pages see `navigator.onLine` as true. Individual network requests can still fail.
 The platform defaults to the host OS. Setting `browser.cookiesEnabled` to
 `false` disables HTTP cookies and `document.cookie` while preserving saved
 cookies and localStorage.
@@ -99,6 +101,46 @@ An omitted viewport dimension inherits the corresponding explicit screen
 dimension. Scripts can read `screen`, `innerWidth`, `innerHeight` and
 `devicePixelRatio`. Basic `matchMedia` queries support viewport width, height,
 orientation and resolution. Dimensions stay fixed and Domwisp skips CSS layout.
+
+### Locale and time zone
+
+`Intl.Collator`, `Intl.NumberFormat` and `Intl.DateTimeFormat` use the
+configured language unless a script supplies a locale. Dates default to UTC
+and support named time zones and daylight saving changes. Gregorian date,
+list and relative time formatting cover common patterns in English, French,
+German, Italian, Japanese, Portuguese, Spanish and Chinese. Some locale
+variants and abbreviated styles use the base language or long forms.
+
+Try the same instant in Tokyo and New York on the playground.
+
+```jsonl
+{"op":"select","selector":"#intl-locale","value":"de-DE"}
+{"op":"select","selector":"#intl-zone","value":"Asia/Tokyo"}
+{"op":"snapshot","selector":"#intl-result"}
+{"op":"select","selector":"#intl-zone","value":"America/New_York"}
+{"op":"snapshot","selector":"#intl-result"}
+```
+
+### Browser API checks
+
+The playground uses a message channel and performance marks to time a DOM
+update. Run these commands after opening `/`. Look for `Template Ready to chat`
+and `Selected Ready` in the result.
+
+```jsonl
+{"op":"click","selector":"#run-checks"}
+{"op":"snapshot","selector":"#check-result"}
+```
+
+`MutationObserver` reports changes made through DOM methods and editor fills.
+`ResizeObserver` uses explicit pixel dimensions. `IntersectionObserver` checks
+whether a connected element is hidden or outside its root. It cannot tell
+how much of an element is on screen. Shadow roots are accessible to page
+scripts through `shadowRoot` in open mode. Snapshots traverse the light DOM.
+Scripts can parse markup in a detached document with `createRange()`, walk
+the nodes with `TreeWalker` or `NodeIterator`, and serialize them with
+`XMLSerializer`. Use `template.content.cloneNode(true)` to insert a copy into
+the page. Detached documents and template contents do not load scripts.
 
 `URL` and `URLSearchParams` are available automatically. A URL's `searchParams`
 stays in sync with its query string. Existing origin and POST rules apply to
@@ -127,6 +169,18 @@ This permission is independent of `--allow-external`, fetch and XHR.
 Domwisp runs classic `<script src>` tags and scripts added with `appendChild`.
 It checks `integrity` hashes using SHA-256, SHA-384 or SHA-512 when provided.
 
+Sibling module imports download concurrently and evaluate in dependency order.
+Scripts, imports and dynamically inserted stylesheet links share the same
+origin policy and download budget per action. Stylesheet links fire `load`
+or `error` so page scripts can continue after loading CSS.
+`javascript.maxScriptRequests` defaults to 128 and `javascript.maxScriptBytes`
+defaults to 33554432 (32 MiB total after decompression). Each download counts
+once. The example config raises the request count to 512 for larger module
+graphs. Fetch and XHR keep their separate 2 MiB response limit.
+Actions `open`, `back`, `forward`, `reload`, `wait` and `waitFor` allow up to 90
+seconds overall and 30 seconds per document or script download. An earlier
+Go context deadline takes precedence.
+
 The playground loads a pinned Day.js script on demand. Use the example config
 and an internet connection. The last command should show “Day.js · February 29, 2024”.
 
@@ -134,6 +188,39 @@ and an internet connection. The last command should show “Day.js · February 2
 {"op":"open","url":"/"}
 {"op":"click","selector":"#load-cdn"}
 {"op":"snapshot","selector":"#cdn-result"}
+```
+
+### DOM updates
+
+Page scripts can change `data-*` attributes with `dataset` and CSS classes
+with `classList`. Use `children` for elements or `childNodes` to include text
+and comments. Both collections reflect changes as the page runs. Moving a
+node with `insertBefore` or `appendChild` keeps its listeners and ref. Scripts
+can also remove nodes with `removeChild` and insert a `DocumentFragment`.
+`document.styleSheets` lists inline and linked stylesheet nodes. Domwisp
+doesn't download CSS or compute styles and layout.
+
+In the playground, each click replaces the text between two comment markers.
+
+```jsonl
+{"op":"click","selector":"#dom-update"}
+{"op":"snapshot","selector":"#dom-result"}
+{"op":"html","selector":"#dom-result"}
+```
+
+### Script warnings
+
+Snapshots include up to 32 distinct warnings per page. When available,
+warnings show the error type, missing method or variable, and the line and
+column in the executed script. Line numbers can change after a transform.
+Blocked CDN scripts may include the origin. Domwisp omits URL paths, query
+strings, arbitrary exception messages and stack traces.
+
+Click the playground's warning button to try a missing method.
+
+```jsonl
+{"op":"click","selector":"#diagnose"}
+{"op":"snapshot","selector":"#warning-result"}
 ```
 
 ### ES modules
@@ -150,9 +237,24 @@ use the document base URL. Each dependency must have a JavaScript MIME type
 and come from the page's origin or an [approved CDN](#cdn-scripts).
 Static dependencies load during linking. Dynamic `import()` downloads share
 the request queue with fetch and XHR and count toward `pendingRequests`.
-Bare package names, import maps and Node APIs are unsupported. Sobek's
-experimental module support also has gaps, including async generators and
-some destructured exports.
+Domwisp uses [esbuild](https://esbuild.github.io/) to transform async
+generators (`async function*`) and class fields that reference `super` in
+classic scripts and modules. Integrity checks use the original bytes. Code created with
+`eval` or `new Function` bypasses the transform. Node APIs and some
+destructured exports remain unsupported.
+
+An inline import map can give modules short names. Put it before the scripts
+that use it. The playground uses both an exact name and a directory prefix.
+
+```html
+<script type="importmap">
+  {"imports": {"counter": "./modules/counter.js", "tools/": "./modules/"}}
+</script>
+```
+
+Both `import` and `import()` use the map. Targets resolve against the document
+base URL. A matching `scopes` entry takes precedence over global `imports`.
+Unmapped bare names fail. Mapped URLs still need an approved script origin.
 
 The playground reads a counter with a static import. Each click dynamically
 imports a function that updates the same counter. The snapshots show 0 and 2.
@@ -163,6 +265,14 @@ imports a function that updates the same counter. The snapshots show 0 and 2.
 {"op":"click","selector":"#module-step"}
 {"op":"click","selector":"#module-step"}
 {"op":"snapshot","selector":"#module-result"}
+```
+
+On the same page, load a 2.5 MiB module that uses `super` in a class field.
+The result should read “Loaded 2.5 MiB”.
+
+```jsonl
+{"op":"click","selector":"#module-large"}
+{"op":"snapshot","selector":"#bundle-result"}
 ```
 
 ### WebSockets
@@ -223,6 +333,116 @@ including HTTP 204, or an invalid content type ends the stream. Each document
 can open six streams with up to 2 MiB of data per event. Navigation to a new
 document or closing the session cancels all streams.
 
+### Streaming fetch
+
+In **Realtime data**, select **Streaming fetch** to receive a simulated reply
+as plain text. The first wait shows the start of the reply. The second waits
+for the last chunk. Click `#stream-stop` at any point to keep a partial reply.
+
+```jsonl
+{"op":"open","url":"/"}
+{"op":"click","selector":"#nav-realtime"}
+{"op":"select","selector":"#transport","value":"fetch"}
+{"op":"fill","selector":"#stream-prompt","value":"Write a haiku"}
+{"op":"click","selector":"#stream-send"}
+{"op":"waitFor","selector":"#stream-answer","timeout":3000}
+{"op":"waitFor","selector":"#stream-done","timeout":10000}
+{"op":"snapshot","selector":"#stream-answer"}
+```
+
+`fetch()` resolves when the headers arrive. Page scripts can use
+`response.body.getReader()` or iterate over the `ReadableStream`. Chunks are
+`Uint8Array` values. A character can span several chunks.
+
+```js
+const output = document.querySelector('#stream-log')
+const response = await fetch('/reply?topic=haiku')
+const decoder = new TextDecoder()
+for await (const chunk of response.body) {
+  output.textContent += decoder.decode(chunk, {stream: true})
+}
+output.textContent += decoder.decode()
+```
+
+Live bodies continue between commands and stay out of `pendingRequests`.
+Use `waitFor` to observe page updates. Actions still wait for full-body
+reads with `text()`, `json()`, `bytes()`, `arrayBuffer()` or `blob()` unless
+you set `"background":true`. Consume the body once or cancel it to free the
+request slot. Fetch requests have a 30-second deadline and a 2 MiB body limit.
+
+`TextEncoder`, `TextDecoder` and their stream variants support UTF-8.
+On the **Feed** view, try a byte-by-byte round trip through a
+`TransformStream` and a `WritableStream`.
+
+```jsonl
+{"op":"click","selector":"#nav-feed"}
+{"op":"click","selector":"#codec-run"}
+{"op":"snapshot","selector":"#codec-result"}
+```
+
+### Cross-origin requests
+
+Fetch and XHR default to the page's origin. Repeat `--request-origin` to
+allow specific public HTTPS APIs on port 443 from the starting page.
+The permission is separate from navigation and script loading. POST still
+requires `--allow-post`. Only approve sites you trust with page data.
+
+Domwisp checks [CORS](https://fetch.spec.whatwg.org/#cors-protocol),
+including preflight for JSON and custom headers. Cross-origin requests
+can set `Accept`, POST `Content-Type` and most `X-*` headers. Domwisp
+omits cookies and `Authorization`, blocks redirects and filters response
+headers. Setting `credentials: "include"` or `xhr.withCredentials` requires
+explicit server consent but does not enable a cross-origin cookie jar.
+
+For the playground, run `DOMWISP_REQUEST_ORIGIN=https://cdn.jsdelivr.net make run`.
+
+```jsonl
+{"op":"open","url":"/"}
+{"op":"click","selector":"#load-package"}
+{"op":"snapshot","selector":"#package-result"}
+```
+
+### Checking a live editor
+
+This configuration loaded Gemini's signed-out editor during testing. The site
+may change its hosts, labels or sign-in requirements. Review each origin before
+granting access. This example leaves POST disabled.
+
+```sh
+./build/domwisp worker --origin https://gemini.google.com --config config.example.json \
+  --script-origin https://gemini.gstatic.com --script-origin https://www.gstatic.com \
+  --script-origin https://www.google.com \
+  --request-origin https://geminiweb-pa.clients6.google.com \
+  --request-origin https://www.gstatic.com --request-origin https://waa-pa.clients6.google.com
+```
+
+```jsonl
+{"op":"open","url":"/app"}
+{"op":"wait","ms":1000}
+{"op":"query","selector":"[contenteditable=true][aria-label*=Gemini]"}
+{"op":"fill","selector":"[contenteditable=true][aria-label*=Gemini]","value":"Draft","background":true}
+{"op":"wait","ms":500,"background":true}
+{"op":"fill","selector":"[contenteditable=true][aria-label*=Gemini]","value":"","background":true}
+```
+
+Use the editor's current `ref` if there are multiple matches. A snapshot omits
+the draft text. Look for the Send button to check that the page handled the
+edit. Sending requires `--allow-post` and enables other page-initiated POSTs
+on the permitted origins.
+
+After sending the first prompt in a new chat, wait for text and read just
+the reply. With virtual timers, a fixed `wait` can finish while the server is
+still responding.
+
+```jsonl
+{"op":"waitFor","selector":"#chat-history model-response message-content .markdown:not(:empty)","timeout":45000}
+{"op":"snapshot","selector":"#chat-history model-response message-content"}
+```
+
+For a longer reply, wait for `#chat-history model-response message-actions`
+and repeat the snapshot. For later turns, query `#chat-history message-content`
+and use the latest match's `ref` to avoid reading the first reply again.
+
 ### Requests and forms
 
 `XMLHttpRequest` supports same-origin GET and authorized POST, ready-state
@@ -236,7 +456,7 @@ Use `xhr.abort()` or pass an `AbortController` signal to `fetch` to cancel
 queued or active requests. Loading a new document or closing the session
 also cancels outstanding requests. Cancellation cannot undo a server write.
 
-Request headers are limited to `Accept`, `Authorization`, `X-CSRF-Token`,
+Same-origin request headers are limited to `Accept`, `Authorization`, `X-CSRF-Token`,
 `X-Requested-With` and POST `Content-Type`. Cookie headers stay under
 browser control.
 
@@ -452,6 +672,11 @@ Each target starts with one viewport of vertical travel. When the page adds
 content at the bottom, Domwisp allows another viewport of travel. The page's
 scroll handler decides what to load. Domwisp estimates the bottom from DOM
 changes without calculating CSS layout.
+
+`element.scrollIntoView()` uses sibling order to estimate a position inside
+the nearest virtual scroll container or the page. It dispatches a scroll
+event when the position changes. Pixel alignment and smooth animation
+are unavailable.
 
 Use `steps` to repeat a scroll up to 24 times and receive one final snapshot.
 Omitting `steps` or setting it to zero scrolls once. Each step waits for

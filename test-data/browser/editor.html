@@ -1,10 +1,26 @@
 <!doctype html>
 <div id="draft" aria-label="Reply"></div>
 <div id="locked" contenteditable="false"></div>
+<button hidden>Send</button>
 <script>
   const draft = document.getElementById('draft')
+  const send = document.querySelector('button')
   draft.contentEditable = 'true'
-  draft.oninput = () => document.title = 'Editing'
+  document.addEventListener('beforeinput', e => {
+    if (e.data === 'blocked' && e.getTargetRanges()[0].toString() === draft.textContent) e.preventDefault()
+  }, true)
+  draft.oninput = e => {
+    if (e.inputType === 'insertText' && e.data === draft.textContent && draft.matches(':focus-visible')) {
+      document.title = 'Editing'
+    }
+  }
+  const observer = new MutationObserver(() => {
+    send.hidden = !draft.textContent
+  })
+  observer.observe(draft, {childList: true})
+  send.onclick = () => {
+    if (!send.matches(':focus-visible')) draft.replaceChildren()
+  }
   document.addEventListener('keydown', e => {
     if (e.target === draft && e.ctrlKey && e.key === 'Enter') {
       e.preventDefault()

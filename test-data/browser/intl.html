@@ -1,0 +1,56 @@
+<!doctype html>
+<p id="order"></p>
+<p id="prices"></p>
+<p id="dates"></p>
+<p id="relative"></p>
+<p id="invalid"></p>
+<script type="module">
+  const files = ['file10', 'File2', 'file1']
+  const sorter = new Intl.Collator('en-US', {numeric: true, sensitivity: 'base'})
+  document.getElementById('order').textContent = [
+    files.sort(sorter.compare).join(','),
+    sorter.compare('é', 'E'),
+    'ä'.localeCompare('z', 'sv') > 0,
+    'ä'.localeCompare('z', 'de') < 0
+  ].join('|')
+
+  const cash = Intl.NumberFormat('de-DE', {style: 'currency', currency: 'eur'})
+  const percent = new Intl.NumberFormat('en-US', {style: 'percent'})
+  const yen = new Intl.NumberFormat('ja-JP', {style: 'currency', currency: 'JPY'})
+  document.getElementById('prices').textContent = [
+    cash.format(1234.565),
+    cash.formatToParts(-1234.56).map(p => p.type).join(','),
+    percent.format(0.355),
+    yen.resolvedOptions().maximumFractionDigits,
+    (1.005).toLocaleString('en-US', {maximumFractionDigits: 2})
+  ].join('|')
+
+  const start = Date.parse('2025-03-09T06:59:00Z')
+  const clock = new Intl.DateTimeFormat(['zz-ZZ', 'en-GB'], {
+    timeZone: 'America/New_York', hour: '2-digit', minute: '2-digit'
+  })
+  const {format} = clock
+  const day = new Intl.DateTimeFormat('en-US', {timeZone: 'Asia/Tokyo', dateStyle: 'long'})
+  document.getElementById('dates').textContent = [
+    clock.resolvedOptions().locale, format(start), format(start + 60000),
+    clock.formatToParts(start + 60000).find(p => p.type === 'hour').value,
+    day.format(Date.parse('2025-12-31T15:00:00Z')),
+    new Date(0).toLocaleDateString('fr-FR', {timeZone: 'UTC', month: 'long', year: 'numeric'})
+  ].join('|')
+
+  const errors = []
+  const relative = new Intl.RelativeTimeFormat('de-DE', {numeric: 'auto'})
+  const list = new Intl.ListFormat('de-DE')
+  document.getElementById('relative').textContent = list.format([
+    relative.format(-1, 'day'), relative.format(0, 'days'), relative.format(2, 'days')
+  ]) + '|' + Intl.DateTimeFormat().resolvedOptions().timeZone
+  for (const create of [
+    () => new Intl.Collator('en_US'),
+    () => new Intl.DateTimeFormat('en', {timeZone: 'Invalid/City'}),
+    () => new Intl.DateTimeFormat('en', {dateStyle: 'full', day: 'numeric'}),
+    () => new Intl.NumberFormat('en', {minimumFractionDigits: 3, maximumFractionDigits: 1})
+  ]) {
+    try { create() } catch (error) { errors.push(error.name) }
+  }
+  document.getElementById('invalid').textContent = errors.join('|')
+</script>

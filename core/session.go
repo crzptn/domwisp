@@ -38,6 +38,8 @@ type Session struct {
 	allowPost      bool
 	client         *http.Client
 	scripts        scriptPolicy
+	requestOrigins map[string]bool
+	requests       http.RoundTripper
 	external       http.RoundTripper
 	visits         map[string]*profile
 	profile        *profile
@@ -79,8 +81,15 @@ func New(cfg Config) (*Session, error) {
 		// Preserve the localhost origin and reject non-loopback DNS answers.
 		transport.DialContext = (&net.Dialer{Control: checkLoopback}).DialContext
 	}
-	if err := s.scripts.init(cfg.JavaScript.ScriptOrigins, transport); err != nil {
+	if err := s.scripts.init(cfg.JavaScript, transport); err != nil {
 		return nil, err
+	}
+	if len(cfg.JavaScript.RequestOrigins) > 0 {
+		s.requestOrigins, err = approvedHosts(cfg.JavaScript.RequestOrigins, "requestOrigins")
+		if err != nil {
+			return nil, err
+		}
+		s.requests = externalTransport(transport)
 	}
 	if cfg.AllowExternal {
 		s.external = externalTransport(transport)
@@ -117,6 +126,9 @@ func (s *Session) release() {
 		s.scripts.client.CloseIdleConnections()
 	}
 	s.client.CloseIdleConnections()
+	if s.requests != nil {
+		(&http.Client{Transport: s.requests}).CloseIdleConnections()
+	}
 	if s.external != nil {
 		(&http.Client{Transport: s.external}).CloseIdleConnections()
 		s.visits = nil
@@ -159,6 +171,7 @@ type turn struct {
 
 type requestBudget struct {
 	requests int
+	scripts  scriptBudget
 }
 
 // Snapshot reads the current page without triggering navigation.
@@ -169,8 +182,9 @@ func (s *Session) Snapshot(ctx context.Context) (Snapshot, error) {
 }
 
 // Do returns the page after one action. By default, navigation and interaction
-// wait for fetch, XHR and dynamic import callbacks. Set [Action.Background] to
-// inspect a page while its requests are in flight.
+// wait for fetch headers, whole-body reads, XHR and dynamic import callbacks.
+// Streams continue between actions. Use [Session.WaitFor] to observe updates
+// or [Action.Background] to return while requests are still in flight.
 //
 // A failed action may have reached the server. Check its effect before retrying a write.
 func (s *Session) Do(ctx context.Context, a Action) (Snapshot, error) {
@@ -201,7 +215,9 @@ func (s *Session) perform(ctx context.Context, a Action) (Snapshot, error) {
 		return s.page.snapshot(a)
 	}
 	limit := 30 * time.Second
-	if s.loop.real && (a.Op == "waitFor" || a.Op == "wait") {
+	switch a.Op {
+	case "open", "back", "forward", "reload", "waitFor", "wait":
+		// Timers can start another module graph even on a virtual clock.
 		limit += time.Minute
 	}
 	ctx, cancel := context.WithTimeout(ctx, limit)

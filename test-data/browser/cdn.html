@@ -16,5 +16,17 @@
   load('https://cdn.app.example/tampered.js', 'sha384-AAAA')
   load('https://cdn.app.example/redirect')
   load('https://other.example/lib.js')
+  const detached = document.implementation.createHTMLDocument('Preview')
+  const script = detached.createElement('script')
+  script.src = 'https://cdn.app.example/tampered.js'
+  detached.head.append(script)
+  for (const file of ['theme.css', 'more.js']) {
+    const link = document.createElement('link')
+    link.rel = 'stylesheet'
+    link.href = 'https://cdn.app.example/' + file
+    link.onload = () => { output.textContent += '|styled' }
+    link.onerror = () => { output.textContent += '|blocked' }
+    document.head.appendChild(link)
+  }
   fetch('https://cdn.app.example/private').catch(() => { document.title = 'fetch blocked' })
 </script>

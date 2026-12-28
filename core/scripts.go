@@ -9,19 +9,35 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"regexp"
+	"slices"
 	"strings"
+	"sync/atomic"
 
 	"github.com/andybalholm/cascadia"
+	"github.com/evanw/esbuild/pkg/api"
 	"github.com/grafana/sobek"
 	"golang.org/x/net/html"
 )
 
 type scriptPolicy struct {
-	origins map[string]bool
-	client  *http.Client
+	origins     map[string]bool
+	client      *http.Client
+	maxRequests int
+	maxBytes    int64
 }
 
-func scriptHost(u *url.URL) string {
+var (
+	errScriptRequests = errors.New("javascript.maxScriptRequests exceeded")
+	errScriptBytes    = errors.New("javascript.maxScriptBytes exceeded")
+)
+
+type scriptBudget struct {
+	requests  int
+	remaining atomic.Int64 // Shared by static imports and concurrent import() workers.
+}
+
+func httpsHost(u *url.URL) string {
 	if u.Scheme != "https" || u.Opaque != "" || u.User != nil || u.Hostname() == "" || (u.Port() != "" && u.Port() != "443") || strings.HasSuffix(u.Host, ":") {
 		return ""
 	}
@@ -29,20 +45,30 @@ func scriptHost(u *url.URL) string {
 }
 
 func (s *scriptPolicy) allows(u *url.URL) bool {
-	return s.origins[scriptHost(u)]
+	return s.origins[httpsHost(u)]
 }
 
-func (s *scriptPolicy) init(origins []string, transport *http.Transport) error {
-	if len(origins) == 0 {
-		return nil
-	}
-	s.origins = make(map[string]bool)
+func approvedHosts(origins []string, field string) (map[string]bool, error) {
+	hosts := make(map[string]bool)
 	for _, raw := range origins {
 		u, err := url.Parse(raw)
-		if err != nil || scriptHost(u) == "" || (u.Path != "" && u.Path != "/") || strings.ContainsAny(raw, "?#*") {
-			return errors.New("javascript.scriptOrigins requires bare HTTPS origins on port 443")
+		if err != nil || httpsHost(u) == "" || (u.Path != "" && u.Path != "/") || strings.ContainsAny(raw, "?#*") {
+			return nil, fmt.Errorf("javascript.%s requires bare HTTPS origins on port 443", field)
 		}
-		s.origins[scriptHost(u)] = true
+		hosts[httpsHost(u)] = true
+	}
+	return hosts, nil
+}
+
+func (s *scriptPolicy) init(cfg JavaScriptConfig, transport *http.Transport) error {
+	s.maxRequests, s.maxBytes = cfg.MaxScriptRequests, cfg.MaxScriptBytes
+	if len(cfg.ScriptOrigins) == 0 {
+		return nil
+	}
+	var err error
+	s.origins, err = approvedHosts(cfg.ScriptOrigins, "scriptOrigins")
+	if err != nil {
+		return err
 	}
 	// CDN scripts never use a browsing profile, including on redirects.
 	s.client = &http.Client{Transport: externalTransport(transport), CheckRedirect: func(req *http.Request, via []*http.Request) error {
@@ -102,24 +128,30 @@ func (p *page) scriptBase() *url.URL {
 }
 
 func (p *page) fetchScript(src *url.URL, module bool) (*response, error) {
-	resp, err := p.turn.load(&request{target: src, method: "GET", script: true})
+	resp, err := p.turn.load(&request{target: src, method: "GET", script: &p.turn.scripts})
 	return p.checkScript(src, module, resp, err)
 }
 
 func (p *page) checkScript(src *url.URL, module bool, resp *response, err error) (*response, error) {
-	if module && err != nil {
-		if p.turn.requests > maxRequests {
-			return nil, errors.New("module request limit exceeded")
-		}
-		if errors.Is(err, ErrOrigin) {
-			return nil, errors.New("module origin blocked")
-		}
+	if err == errScriptRequests || err == errScriptBytes {
+		p.warn(err.Error())
+		return nil, err
 	}
-	if module && resp != nil && (resp.status < 200 || resp.status >= 300) {
-		return nil, fmt.Errorf("module request returned HTTP %d", resp.status)
+	kind := "external script"
+	if module {
+		kind = "module"
 	}
-	if err != nil || resp.status < 200 || resp.status >= 300 {
-		return nil, errors.New("external script blocked or unavailable")
+	if errors.Is(err, ErrOrigin) {
+		if host := httpsHost(src); host != "" && len(host) <= 253 && !sameOrigin(src, p.url) && !p.s.scripts.allows(src) {
+			return nil, fmt.Errorf("%s origin blocked (https://%s)", kind, src.Host)
+		}
+		return nil, fmt.Errorf("%s origin blocked", kind)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("%s unavailable", kind)
+	}
+	if resp.status < 200 || resp.status >= 300 {
+		return nil, fmt.Errorf("%s request returned HTTP %d", kind, resp.status)
 	}
 	if module || !sameOrigin(src, p.url) || strings.EqualFold(resp.headers.Get("X-Content-Type-Options"), "nosniff") {
 		switch resp.mediaType {
@@ -135,17 +167,86 @@ func isModule(n *html.Node) bool {
 	return strings.EqualFold(strings.TrimSpace(attr(n, "type")), "module")
 }
 
+const jsGap = `(?:[\s\p{Zs}\x{FEFF}]|(?s:/\*.*?\*/)|//[^\r\n]*)*`
+
+var asyncGenerator = regexp.MustCompile(`\basync\b` + jsGap + `(?:function\b` + jsGap + `)?\*`)
+
+// lowerScript translates async generators and super references in class field initializers.
+func lowerScript(code string) string {
+	fields := strings.Contains(code, "super") && strings.Contains(code, "class")
+	if !fields && (!strings.Contains(code, "async") || !asyncGenerator.MatchString(code)) {
+		return code
+	}
+	result := api.Transform(code, api.TransformOptions{
+		Supported: map[string]bool{"async-generator": false, "class-field": !fields, "class-private-field": !fields},
+	})
+	if len(result.Errors) != 0 {
+		return code
+	}
+	return string(result.Code)
+}
+
+func (p *page) inDocument(n *html.Node) bool {
+	for n.Parent != nil {
+		n = n.Parent
+	}
+	return n == p.doc
+}
+
 func (p *page) queueScript(n *html.Node) {
-	if n.Data == "script" && (has(n, "src") || isModule(n)) && !p.startedScripts[n] && closest(n, "html") != nil {
+	if n.Type != html.ElementNode || (n.Data != "script" && n.Data != "link") || p.startedScripts[n] || !p.inDocument(n) || closest(n, "template") != nil {
+		return
+	}
+	if n.Data == "link" {
+		if stylesheet(n) {
+			p.scriptQueue = append(p.scriptQueue, n)
+		}
+		return
+	}
+	if strings.EqualFold(strings.TrimSpace(attr(n, "type")), "importmap") {
+		p.registerImportMap(n)
+	} else if has(n, "src") || isModule(n) {
 		p.scriptQueue = append(p.scriptQueue, n)
 	}
 }
 
-func (p *page) runScript(node *html.Node) error {
-	if p.startedScripts[node] || closest(node, "template") != nil {
+func stylesheet(n *html.Node) bool {
+	return strings.TrimSpace(attr(n, "href")) != "" && slices.Contains(strings.Fields(strings.ToLower(attr(n, "rel"))), "stylesheet")
+}
+
+// loadStyleSheet settles dynamically inserted links that gate page startup.
+func (p *page) loadStyleSheet(n *html.Node) error {
+	if !stylesheet(n) || !p.inDocument(n) {
 		return nil
 	}
+	p.startedScripts[n] = true
+	event := "error"
+	if u, err := p.scriptBase().Parse(attr(n, "href")); err == nil {
+		res, err := p.turn.load(&request{target: u, method: "GET", script: &p.turn.scripts})
+		if err == nil && res.status >= 200 && res.status < 300 && res.mediaType == "text/css" && scriptIntegrity(res.body, attr(n, "integrity")) {
+			event = "load"
+		}
+	}
+	if event == "error" {
+		p.warn("stylesheet blocked or unavailable")
+	}
+	if _, err := p.dispatch(sobek.Undefined(), p.vm.ToValue("script"), p.vm.ToValue(p.id(n)), p.vm.ToValue(event)); err != nil {
+		p.warn(p.scriptError("stylesheet event handler failed", err).Error())
+	}
+	return p.turn.ctx.Err()
+}
+
+func (p *page) runScript(node *html.Node) error {
+	if p.startedScripts[node] || !p.inDocument(node) || closest(node, "template") != nil {
+		return nil
+	}
+	if node.Data == "link" {
+		return p.loadStyleSheet(node)
+	}
 	switch strings.ToLower(strings.TrimSpace(attr(node, "type"))) {
+	case "importmap":
+		p.registerImportMap(node)
+		return nil
 	case "", "text/javascript", "application/javascript", "text/ecmascript", "application/ecmascript":
 		if has(node, "nomodule") {
 			return nil
@@ -168,7 +269,7 @@ func (p *page) runScript(node *html.Node) error {
 			event = "error"
 		}
 		if _, err := p.dispatch(sobek.Undefined(), p.vm.ToValue("script"), p.vm.ToValue(p.id(node)), p.vm.ToValue(event)); err != nil {
-			p.warn("script event handler failed")
+			p.warn(p.scriptError("script event handler failed", err).Error())
 		}
 	}
 	return p.turn.ctx.Err()
@@ -199,8 +300,13 @@ func (p *page) executeScript(node *html.Node) error {
 		if err := linkModule(record); err != nil {
 			return err
 		}
-		if result := record.Evaluate(p.vm); result == nil || result.State() == sobek.PromiseStateRejected {
+		result := record.Evaluate(p.vm)
+		if result == nil {
 			return errors.New("module evaluation failed")
+		}
+		if result.State() == sobek.PromiseStateRejected {
+			delete(p.diagnostics.unhandled, result)
+			return errors.New(p.describeJS("module evaluation failed", result.Result()))
 		}
 		return nil
 	}
@@ -216,10 +322,10 @@ func (p *page) executeScript(node *html.Node) error {
 		src, code = resp.url, resp.body
 	}
 	p.currentScript = node
-	_, err := p.vm.RunScript(src.String(), code)
+	_, err := p.vm.RunScript(src.String(), lowerScript(code))
 	p.currentScript = nil
 	if err != nil {
-		p.warn("page script failed")
+		p.warn(p.scriptError("page script failed", err).Error())
 	}
 	return nil
 }
