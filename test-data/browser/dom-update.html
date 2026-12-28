@@ -1,0 +1,47 @@
+<!doctype html>
+<html data-router-basename="/inbox">
+<head><style>.loading {opacity: 0.5}</style></head>
+<body>
+<main class="loading" data-old="yes"><!--pending--><i>Loading</i><!--end--></main>
+<button>Move</button>
+<script>
+  const root = document.querySelector('main')
+  const button = document.querySelector('button')
+  const nodes = root.childNodes, elements = root.children
+  const classes = root.classList, data = root.dataset
+  const styles = document.styleSheets
+  button.onclick = () => {
+    const placeholder = root.firstElementChild
+    const marker = placeholder.previousSibling
+    if (marker.nodeType !== Node.COMMENT_NODE || marker.data !== 'pending') return
+    const end = placeholder.nextSibling
+    const fragment = document.createDocumentFragment()
+    fragment.append(document.createTextNode('Ready '), button)
+    try { root.insertBefore(fragment, button) } catch {}
+    if (button.parentNode !== fragment || !fragment.firstChild) return
+    try { root.appendChild(document.body) } catch {}
+    if (!root.isConnected) return
+    root.removeChild(placeholder)
+    root.insertBefore(fragment, end)
+    marker.nodeValue = 'done'
+    if (fragment.firstChild || placeholder.isConnected || nodes[1].data !== 'Ready ' ||
+        elements[0] !== button || nodes[1].nextSibling !== button || end.previousElementSibling !== button) return
+    root.setAttribute('data-current-page', document.documentElement.dataset.routerBasename)
+    delete data.old
+    data.routeName = data.currentPage.slice(1)
+    root.className = 'new loading'
+    classes.remove('loading')
+    classes.add('new', 'active')
+    classes.toggle('selected', true)
+    classes.replace('new', 'ready')
+    const style = document.createElement('style')
+    style.textContent = '.active {color: blue}'
+    document.head.appendChild(style)
+    if (styles.length !== 2 || styles.item(1).ownerNode !== style) return
+    style.remove()
+    if (styles.length !== 1 || style.sheet !== null) return
+    button.onclick = () => {
+      document.title = [root.firstChild.data, Object.keys(data).sort(), classes[0], ...classes].join('|')
+    }
+  }
+</script>

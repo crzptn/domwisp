@@ -127,6 +127,7 @@ class XMLHttpRequest extends EventTarget {
     const req = requests.get(this)
     if (this.readyState !== 1 || req.sending) throw new Error('InvalidStateError')
     const payload = requestBody(req.method === 'GET' ? null : body, req.headers)
+    payload.Credentials = this.withCredentials
     req.sending = true
     req.uploading = req.method === 'POST' && body != null
     this.dispatchEvent(new ProgressEvent('loadstart'))

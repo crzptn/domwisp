@@ -98,3 +98,27 @@ Object.defineProperties(Element.prototype, {
 })
 Element.prototype.scroll = Element.prototype.scrollTo = function(x, y) { moveScroll(this, x, y, false) }
 Element.prototype.scrollBy = function(x, y) { moveScroll(this, x, y, true) }
+
+Element.prototype.scrollIntoView = function(options = {}) {
+  if (!this.isConnected) return
+  const block = options === false ? 'end' : options?.block ?? 'start'
+  if (!['start', 'end', 'center', 'nearest'].includes(block)) throw new TypeError('invalid scroll alignment')
+  let item = this
+  for (let parent = item.parentElement; parent; item = parent, parent = parent.parentElement) {
+    if (item.hidden || item.style.display === 'none') return
+    const page = parent === document.body || parent === document.documentElement
+    if (!page && !scrollPositions.has(parent) && !/^(auto|scroll|hidden)$/.test(parent.style.overflowY || parent.style.overflow)) continue
+    const target = page ? globalThis : parent
+    const pos = scrollPosition(target)
+    const max = scrollLimit(target, pos)
+    // Distribute siblings over the virtual scroll range in document order.
+    const children = parent.children
+    const count = children.length
+    const fraction = count > 1 ? children.indexOf(item) / (count - 1) : block === 'end' ? 1 : 0
+    const y = Math.round(max * fraction)
+    if (block !== 'nearest' || Math.abs(y - pos.y) >= (parent.clientHeight || host.height)) {
+      moveScroll(target, undefined, y, false)
+    }
+    return
+  }
+}

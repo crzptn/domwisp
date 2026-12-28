@@ -7,9 +7,7 @@ for (const name of [
 }
 
 function dataCloneError() {
-  const error = new Error('Value cannot be cloned')
-  error.name = 'DataCloneError'
-  return error
+  return new DOMException('Value cannot be cloned', 'DataCloneError')
 }
 
 // A reference points into the node table, so cycles and shared map keys

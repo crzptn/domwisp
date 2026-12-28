@@ -9,4 +9,8 @@
   })
   window.addEventListener('scroll', () => { document.title = String(pageYOffset) })
   feed.addEventListener('scroll', () => { feed.textContent = 'Feed ' + feed.scrollTop })
+  feed.onclick = () => {
+    feed.innerHTML = '<p>First</p><p>Last</p>'
+    feed.lastElementChild.scrollIntoView({block: 'end'})
+  }
 </script>

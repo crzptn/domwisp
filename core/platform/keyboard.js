@@ -1,4 +1,11 @@
 let active = null
+let keyboardFocus = true
+function matchesFocus(element, pseudo) {
+  if (pseudo === ':focus-within') return !!active && element.contains(active)
+  if (element !== active) return false
+  return pseudo === ':focus' || keyboardFocus || element.isContentEditable ||
+    element.tagName === 'TEXTAREA' || element.tagName === 'INPUT'
+}
 Object.defineProperty(document, 'activeElement', {
   get() {
     let node = active

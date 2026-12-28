@@ -225,7 +225,7 @@ var titleSelector = cascadia.MustCompile("title")
 func (p *page) snapshot(a Action) (Snapshot, error) {
 	s := Snapshot{
 		URL: safeURL(p.url), Status: p.status, Title: compact(textContent(cascadia.Query(p.doc, titleSelector)), 256),
-		Offset: a.Offset, Limit: a.Limit, Warnings: slices.Clone(p.warnings), PendingRequests: len(p.pending),
+		Offset: a.Offset, Limit: a.Limit, Warnings: slices.Clone(p.warnings), PendingRequests: p.pendingCount(),
 		ScrollX: p.scrollX, ScrollY: p.scrollY,
 	}
 	if a.Op == "query" {

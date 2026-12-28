@@ -49,7 +49,9 @@ func (s *Session) Close() {
 }
 
 func (s *Session) newTurn(ctx context.Context) *turn {
-	return &turn{ctx: ctx, session: s, page: s.page, requestBudget: new(requestBudget)}
+	budget := new(requestBudget)
+	budget.scripts.remaining.Store(s.scripts.maxBytes)
+	return &turn{ctx: ctx, session: s, page: s.page, requestBudget: budget}
 }
 
 func (s *Session) runLoop() {
@@ -100,7 +102,7 @@ func (t *turn) callback(run func() error) error {
 	p := t.page
 	err := p.withTurn(t, func() error {
 		if err := run(); err != nil {
-			p.warn("JavaScript callback failed")
+			p.warn(p.scriptError("JavaScript callback failed", err).Error())
 		}
 		return nil
 	})
@@ -112,7 +114,7 @@ func (t *turn) callback(run func() error) error {
 
 // settle waits for requests spawned by callbacks too, without advancing virtual time.
 func (t *turn) settle() error {
-	for len(t.page.pending) > 0 {
+	for t.page.pendingCount() > 0 {
 		if err := t.ctx.Err(); err != nil {
 			return err
 		}
@@ -190,8 +192,8 @@ func (t *turn) waitEvents(duration time.Duration, match cascadia.Selector, backg
 				}
 				continue
 			}
-			live := len(p.sockets) > 0 || len(p.sources) > 0
-			if (len(p.pending) > 0 && (!background || match != nil)) || (match != nil && live) {
+			live := len(p.sockets) > 0 || len(p.sources) > 0 || len(p.pending) > 0
+			if (!background && p.pendingCount() > 0) || (match != nil && live) {
 				if err := t.receive(pageTimer{}, deadline); err != nil {
 					return err
 				}

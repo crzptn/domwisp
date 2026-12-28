@@ -85,11 +85,14 @@ class LoginHandler(BaseHTTPRequestHandler):
             self.send_body(INDEX.with_suffix(".js").read_bytes(), content_type="text/javascript")
         elif self.route in ("/modules/counter.js", "/modules/step.js"):
             self.send_body((INDEX.parent / self.route[1:]).read_bytes(), content_type="text/javascript")
+        elif self.route == "/modules/large.js":
+            source = (INDEX.parent / "modules/large.js").read_bytes()
+            self.send_body(source.ljust(5 << 19), content_type="text/javascript")
         elif self.route == "/index.css":
             self.send_body(INDEX.with_suffix(".css").read_bytes(), content_type="text/css")
         elif self.route == "/socket":
             self.echo_socket()
-        elif self.route == "/events":
+        elif self.route in ("/events", "/reply"):
             self.stream_reply()
         elif self.route == "/feed":
             query = parse_qs(urlsplit(self.path).query)
@@ -119,25 +122,30 @@ class LoginHandler(BaseHTTPRequestHandler):
             self.send_error(404)
 
     def stream_reply(self):
+        events = self.route == "/events"
         topic = parse_qs(urlsplit(self.path).query).get("topic", ["events"])[0]
         last = self.headers.get("Last-Event-ID", "0")
         if topic not in REPLIES or not last.isdecimal() or len(last) > 6:
             return self.send_error(400)
         resume_after = int(last)
         self.send_response(200)
-        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        content_type = "text/event-stream" if events else "text/plain"
+        self.send_header("Content-Type", f"{content_type}; charset=utf-8")
         self.send_header("Cache-Control", "no-cache")
         self.end_headers()
         try:
             for number, word in enumerate(re.findall(r"\S+\s*", REPLIES[topic]), 1):
                 if number <= resume_after:
                     continue
-                data = json.dumps(word, ensure_ascii=False)
-                self.wfile.write(f"id: {number}\ndata: {data}\n\n".encode())
+                if events:
+                    data = json.dumps(word, ensure_ascii=False)
+                    word = f"id: {number}\ndata: {data}\n\n"
+                self.wfile.write(word.encode())
                 self.wfile.flush()
                 time.sleep(0.08)
-            self.wfile.write(b"event: done\ndata: complete\n\n")
-            self.wfile.flush()
+            if events:
+                self.wfile.write(b"event: done\ndata: complete\n\n")
+                self.wfile.flush()
         except ConnectionError:
             pass
 

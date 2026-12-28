@@ -481,9 +481,14 @@ func TestEditableShortcut(t *testing.T) {
 	if err != nil || p.Title != "Editing" || strings.Contains(p.Text, "private") {
 		t.Fatalf("editor: %+v %v", p, err)
 	}
+	send := controlRef(t, p, "button", "Send")
+	do(t, s, Action{Op: "fill", Selector: "#draft", Value: "blocked"})
 	p, err = s.Press(ctx, "Control+Enter")
 	if err != nil || p.Title != message {
 		t.Fatalf("shortcut: %+v %v", p, err)
+	}
+	if p := do(t, s, Action{Op: "click", Ref: send}); strings.Contains(p.Text, "Send") || len(p.Warnings) != 0 {
+		t.Fatalf("send button remained after clearing draft: %+v", p)
 	}
 }
 

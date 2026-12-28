@@ -1,0 +1,14 @@
+<!doctype html>
+<title>Safe</title>
+<script>document.missingAPI()</script>
+<script type="module">new MissingWidget()</script>
+<script src="https://cdn.example/private.js?key=private"></script>
+<script>
+  const err = new TypeError('private')
+  Object.defineProperty(err, 'message', {get() {document.title = 'getter ran'; return 'private'}})
+  Promise.reject(err)
+  const proxy = Proxy.revocable({}, {})
+  proxy.revoke()
+  Promise.reject(proxy.proxy)
+  throw new Error('private')
+</script>

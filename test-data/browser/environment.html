@@ -11,6 +11,6 @@
   }
   fetch('/report').then(r => r.text()).then(text => {
     document.body.textContent = [device, navigator.language, navigator.languages.join(','),
-      navigator.cookieEnabled, document.cookie, text].join('|')
+      navigator.cookieEnabled, document.cookie, text, (1.5).toLocaleString(), (10000).toLocaleString('en-US')].join('|')
   })
 </script>

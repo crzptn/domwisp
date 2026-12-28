@@ -1,0 +1,16 @@
+<!doctype html>
+<p></p>
+<script>
+  async function load(path) {
+    try {
+      const response = await fetch(path)
+      const bytes = await response.bytes()
+      return [bytes.length, bytes[0], response.bodyUsed].join('/')
+    } catch (error) {
+      return error.name
+    }
+  }
+  Promise.all(['/exact', '/large', '/outside'].map(load)).then(values => {
+    document.querySelector('p').textContent = values.join('|')
+  })
+</script>

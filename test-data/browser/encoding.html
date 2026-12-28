@@ -1,0 +1,24 @@
+<!doctype html>
+<p></p>
+<script>
+  const out = document.querySelector('p')
+  async function* strings() {
+    yield await Promise.resolve('A\ud83c')
+    yield '\udf0dB'
+  }
+  const buffer = new Uint8Array(4)
+  const {read, written} = new TextEncoder().encodeInto('A🌍', buffer)
+  out.textContent = read + '/' + written + ' '
+  const decoder = new TextDecoder('utf-8', {fatal: true})
+  decoder.decode(new Uint8Array([0xe2]), {stream: true})
+  try { decoder.decode() } catch (e) { document.title = e.name }
+  ReadableStream.from(strings())
+    .pipeThrough(new TextEncoderStream())
+    .pipeThrough(new TransformStream({
+      transform(bytes, controller) {
+        for (let i = 0; i < bytes.length; i++) controller.enqueue(bytes.subarray(i, i+1))
+      }
+    }))
+    .pipeThrough(new TextDecoderStream())
+    .pipeTo(new WritableStream({write(value) { out.textContent += value }}))
+</script>

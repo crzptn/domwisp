@@ -5,8 +5,11 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Domwisp playground</title>
   <link rel="stylesheet" href="/index.css">
+  <script type="importmap">
+    {"imports": {"counter": "./modules/counter.js", "tools/": "./modules/"}}
+  </script>
   <script>
-    if (window.CSS && window.MutationObserver) {
+    if (window.CSS?.supports('display', 'grid') && window.MutationObserver) {
       const tailwind = document.createElement('script')
       tailwind.src = 'https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4.3.5/dist/index.global.js'
       tailwind.integrity = 'sha384-t+qLIxS5zM/KF99/doWY+dxTsavdvgayaZt8A9ntLsUjEkiXzYl5M3Ij8zVFPL9j'
@@ -67,6 +70,7 @@
 
         <span id="message-label">Message</span>
         <div id="message" role="textbox" aria-label="Message" aria-multiline="true" contenteditable="true"></div>
+        <p id="edit-result" role="status"></p>
         <p>Ctrl+Enter to preview · Esc to clear</p>
         <button id="show" class="shrink-0 border-blue-600 bg-blue-600 px-4 text-white hover:bg-blue-700" type="submit">Preview</button>
         <p id="preview" role="status"></p>
@@ -139,12 +143,32 @@
         <h2 class="text-[17px] font-semibold tracking-tight">CDN scripts</h2>
         <button id="load-cdn">Format a date with Day.js</button>
         <p id="cdn-result" role="status">Click to load Day.js from jsDelivr.</p>
+        <button id="load-package">Fetch package info</button>
+        <p id="package-result" role="status">Requires request permission for jsDelivr.</p>
+      </section>
+
+      <section id="dom-updates">
+        <h2 class="text-[17px] font-semibold tracking-tight">DOM updates</h2>
+        <button id="dom-update">Replace message</button>
+        <p id="dom-result" data-update-count="0" role="status"><!--start--><span>Waiting for an update</span><!--end--></p>
+        <button id="diagnose">Trigger a script warning</button>
+        <p id="warning-result" role="status"></p>
       </section>
 
       <section id="modules">
-        <h2 class="text-[17px] font-semibold tracking-tight">ES modules</h2>
+        <h2 class="text-[17px] font-semibold tracking-tight">ES modules and import maps</h2>
         <button id="module-step">Import and increment</button>
         <p id="module-result" role="status">Waiting for the counter module</p>
+        <button id="module-large">Load a 2.5 MiB module</button>
+        <p id="bundle-result" role="status"></p>
+      </section>
+
+      <section id="codecs">
+        <h2 class="text-[17px] font-semibold tracking-tight">Text streams</h2>
+        <label for="codec-input">Message</label>
+        <input id="codec-input" value="Hello 🌍" maxlength="100">
+        <button id="codec-run">Decode byte by byte</button>
+        <p id="codec-result" role="status">Round-trip UTF-8 through a stream.</p>
       </section>
 
       <section>
@@ -172,11 +196,39 @@
         <p id="decoded" role="status">Follow the generated link to see the decoded search term and tags.</p>
       </section>
 
+      <section id="intl">
+        <h2 class="text-[17px] font-semibold tracking-tight">Internationalization</h2>
+        <label for="intl-locale">Locale</label>
+        <select id="intl-locale">
+          <option>en-US</option>
+          <option>de-DE</option>
+          <option>es-ES</option>
+          <option>fr-FR</option>
+          <option>it-IT</option>
+          <option>ja-JP</option>
+          <option>pt-BR</option>
+          <option>zh-CN</option>
+        </select>
+        <label for="intl-zone">Time zone</label>
+        <select id="intl-zone">
+          <option>UTC</option>
+          <option>America/New_York</option>
+          <option>Asia/Tokyo</option>
+        </select>
+        <p id="intl-result" role="status"></p>
+      </section>
+
       <section id="browser">
         <h2 class="text-[17px] font-semibold tracking-tight">Browser settings</h2>
         <p id="identity"></p>
         <p id="display"></p>
         <p id="media"></p>
+      </section>
+      <section id="compat">
+        <h2 class="text-[17px] font-semibold tracking-tight">Browser API checks</h2>
+        <button id="run-checks" type="button">Run checks</button>
+        <div id="check-sample"></div>
+        <p id="check-result" role="status"></p>
       </section>
     </aside>
   </div>
@@ -210,15 +262,20 @@
     </main>
     <aside class="min-h-0 overflow-y-scroll overscroll-contain divide-y divide-slate-200 rounded-2xl border border-slate-200 bg-white" tabindex="0" id="stream-details" aria-label="Stream details">
       <section>
-        <h2 class="text-[17px] font-semibold tracking-tight">Event stream</h2>
-        <p><code>GET /events</code></p>
+        <h2 class="text-[17px] font-semibold tracking-tight">Stream details</h2>
+        <label for="transport">Transport</label>
+        <select id="transport">
+          <option value="events">EventSource</option>
+          <option value="fetch">Streaming fetch</option>
+        </select>
+        <p><code id="stream-url">GET /events</code></p>
         <div id="stream-meta" class="mt-4 flex justify-between gap-2 text-[13px] text-slate-600">
           <span id="stream-status" class="font-semibold text-blue-700" role="status">Ready</span>
           <span id="stream-count">0 messages</span>
         </div>
       </section>
       <section>
-        <h2 class="text-[17px] font-semibold tracking-tight">Latest events</h2>
+        <h2 class="text-[17px] font-semibold tracking-tight">Latest data</h2>
         <p id="stream-hint">Send a prompt to see the incoming data.</p>
         <ol id="stream-log" class="mt-2 divide-y divide-slate-200 font-mono text-[13px]"></ol>
       </section>
@@ -226,13 +283,23 @@
   </div>
   <script src="/index.js"></script>
   <script type="module">
-    import {count} from './modules/counter.js'
+    import {count} from 'counter'
 
     const output = document.getElementById('module-result')
+    document.getElementById('module-large').onclick = async () => {
+      const result = document.getElementById('bundle-result')
+      result.textContent = 'Loading module…'
+      try {
+        const {LargeBundle} = await import('./modules/large.js')
+        result.textContent = new LargeBundle().label()
+      } catch {
+        result.textContent = 'Large module failed to load'
+      }
+    }
     output.textContent = 'Static import · Count ' + count
     document.getElementById('module-step').onclick = async () => {
       try {
-        const {default: increment} = await import('./modules/step.js')
+        const {default: increment} = await import('tools/step.js')
         increment()
         output.textContent = 'Dynamic import · Count ' + count
       } catch {

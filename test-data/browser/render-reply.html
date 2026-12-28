@@ -1,0 +1,31 @@
+<!doctype html>
+<template id="reply"><article>Draft</article></template>
+<main>Waiting</main>
+<script>
+  setTimeout(() => {
+    if (document.querySelector('article')) return
+    const scratch = document.implementation.createHTMLDocument()
+    const range = scratch.createRange()
+    range.selectNode(scratch.body)
+    const parsed = range.createContextualFragment(
+      '<div><p><strong>Go &amp; JS</strong></p><aside><p>Hidden</p></aside><p>1 &lt; 2</p></div>')
+    const walker = scratch.createTreeWalker(parsed, NodeFilter.SHOW_ELEMENT, node => {
+      if (node.localName === 'aside') return NodeFilter.FILTER_REJECT
+      return node.localName === 'div' ? NodeFilter.FILTER_SKIP : NodeFilter.FILTER_ACCEPT
+    })
+    const serializer = new XMLSerializer()
+    let html = ''
+    for (let p = walker.firstChild(); p; p = walker.nextSibling()) {
+      if (p.ownerDocument !== scratch) return
+      html += serializer.serializeToString(p)
+    }
+    const template = document.createElement('template')
+    template.innerHTML = html
+    const bold = document.createNodeIterator(template.content, NodeFilter.SHOW_ELEMENT,
+      node => node.localName === 'strong' ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT)
+    if (!bold.nextNode()) return
+    const reply = document.querySelector('#reply').content.cloneNode(true)
+    reply.querySelector('article').replaceChildren(template.content)
+    document.querySelector('main').replaceChildren(reply)
+  }, 50)
+</script>

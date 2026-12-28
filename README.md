@@ -81,11 +81,13 @@ them between commands. Add `"background":true` to an action to return while
 History keeps up to 100 entries. Back and forward preserve the live page for
 same-document entries and fetch other pages again. Domwisp skips POST replays.
 Pages support [ES modules](docs/doc.md#es-modules), [approved CDN scripts](docs/doc.md#cdn-scripts),
-[WebSockets](docs/doc.md#websockets), [EventSource](docs/doc.md#eventsource) and
+[streaming fetch](docs/doc.md#streaming-fetch), [WebSockets](docs/doc.md#websockets),
+[EventSource](docs/doc.md#eventsource) and
 [XMLHttpRequest and FormData](docs/doc.md#requests-and-forms).
 
-Use `--allow-external` to follow public HTTPS links and `--allow-post` to
-allow POST requests on the starting origin, including requests from scripts.
+Use `--allow-external` to follow public HTTPS links. Use `--request-origin`
+for [cross-origin APIs](docs/doc.md#cross-origin-requests). POST requires
+`--allow-post` on both the starting site and approved API origins.
 
 To keep cookies and localStorage between runs, use `--profile session.profile`
 and set `DOMWISP_KEY` to the same secret key each time (64 random hex digits).

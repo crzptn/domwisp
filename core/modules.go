@@ -18,8 +18,10 @@ type moduleFile struct {
 }
 
 func (p *page) initModules() {
+	p.imports = make(importMap)
 	p.modules = make(map[string]*moduleFile)
 	p.moduleURLs = make(map[sobek.ModuleRecord]*url.URL)
+	p.importsStarted = make(map[sobek.ModuleRecord]bool)
 	p.vm.SetImportModuleDynamically(p.dynamicImport)
 	p.vm.SetGetImportMetaProperties(func(m sobek.ModuleRecord) []sobek.MetaProperty {
 		return []sobek.MetaProperty{{Key: "url", Value: p.vm.ToValue(p.moduleURLs[m].String())}}
@@ -33,7 +35,7 @@ func (p *page) parseModule(src *url.URL, code string) (record sobek.ModuleRecord
 			record, err = nil, errors.New("unsupported module syntax")
 		}
 	}()
-	m, err := sobek.ParseModule(src.String(), code, p.resolveModule, parser.WithDisableSourceMaps)
+	m, err := sobek.ParseModule(src.String(), lowerScript(code), p.resolveModule, parser.WithDisableSourceMaps)
 	if err != nil {
 		return nil, errors.New("module parsing failed")
 	}
@@ -41,8 +43,13 @@ func (p *page) parseModule(src *url.URL, code string) (record sobek.ModuleRecord
 	return m, nil
 }
 
+type moduleResolutionError struct{ error }
+
 func linkModule(record sobek.ModuleRecord) error {
 	if err := record.Link(); err != nil {
+		if resolution, ok := err.(moduleResolutionError); ok {
+			return resolution.error
+		}
 		// Compiler errors can include source code or URLs with credentials.
 		var syntax *sobek.CompilerSyntaxError
 		if errors.As(err, &syntax) {
@@ -114,16 +121,11 @@ func (p *page) moduleBase(ref any) *url.URL {
 }
 
 func (p *page) moduleURL(ref any, name string) (*url.URL, error) {
-	if !strings.HasPrefix(name, "./") && !strings.HasPrefix(name, "../") && !strings.HasPrefix(name, "/") {
-		if u, err := url.Parse(name); err != nil || !u.IsAbs() {
-			return nil, errors.New("unmapped module specifier")
-		}
-	}
-	address, err := browserURLs.ParseRef(p.moduleBase(ref).String(), name)
+	address, err := p.imports.resolve(p.moduleBase(ref).String(), name)
 	if err != nil {
-		return nil, errors.New("invalid module URL")
+		return nil, err
 	}
-	src, err := url.Parse(address.String())
+	src, err := url.Parse(address)
 	if err != nil || (src.Scheme != "http" && src.Scheme != "https") {
 		return nil, errors.New("invalid module URL")
 	}
@@ -131,6 +133,22 @@ func (p *page) moduleURL(ref any, name string) (*url.URL, error) {
 }
 
 func (p *page) resolveModule(ref any, name string) (sobek.ModuleRecord, error) {
+	// Start sibling downloads together. Sobek still links and evaluates in import order.
+	if m, ok := ref.(sobek.CyclicModuleRecord); ok && !p.importsStarted[m] {
+		p.importsStarted[m] = true
+		for _, dep := range m.RequestedModules() {
+			if p.turn.scripts.requests >= p.s.scripts.maxRequests {
+				break
+			}
+			src, err := p.moduleURL(m, dep)
+			if err != nil {
+				break
+			}
+			if p.modules[src.String()] == nil {
+				p.startModule(src)
+			}
+		}
+	}
 	src, err := p.moduleURL(ref, name)
 	var record sobek.ModuleRecord
 	if err == nil {
@@ -138,8 +156,9 @@ func (p *page) resolveModule(ref any, name string) (sobek.ModuleRecord, error) {
 	}
 	if err != nil {
 		p.warn(err.Error())
+		return nil, moduleResolutionError{err}
 	}
-	return record, err
+	return record, nil
 }
 
 func (p *page) dynamicImport(ref any, name sobek.Value, capability any) {
@@ -148,8 +167,10 @@ func (p *page) dynamicImport(ref any, name sobek.Value, capability any) {
 		p.vm.FinishLoadingImportModule(ref, name, capability, nil, p.vm.NewTypeError(err.Error()))
 		return
 	}
-	key := src.String()
-	file := p.modules[key]
+	file := p.modules[src.String()]
+	if file == nil {
+		file = p.startModule(src)
+	}
 	finish := func() {
 		if file.err != nil {
 			p.vm.FinishLoadingImportModule(ref, name, capability, nil, p.vm.NewTypeError(file.err.Error()))
@@ -157,18 +178,17 @@ func (p *page) dynamicImport(ref any, name sobek.Value, capability any) {
 			p.vm.FinishLoadingImportModule(ref, name, capability, file.record, nil)
 		}
 	}
-	if file != nil {
-		if file.ready == nil {
-			finish()
-		} else {
-			file.waiters = append(file.waiters, finish)
-		}
-		return
+	if file.ready == nil {
+		finish()
+	} else {
+		file.waiters = append(file.waiters, finish)
 	}
+}
 
-	file = &moduleFile{ready: make(chan networkResult, 1), waiters: []func(){finish}}
-	p.modules[key] = file
-	r := &request{target: src, method: "GET", script: true, moduleReady: file.ready}
+func (p *page) startModule(src *url.URL) *moduleFile {
+	file := &moduleFile{ready: make(chan networkResult, 1)}
+	p.modules[src.String()] = file
+	r := &request{target: src, method: "GET", script: &p.turn.scripts, moduleReady: file.ready}
 	done := func(resp *response, err error) error {
 		if file.ready != nil {
 			resp, err = p.checkScript(src, true, resp, err)
@@ -180,7 +200,8 @@ func (p *page) dynamicImport(ref any, name sobek.Value, capability any) {
 		file.waiters = nil
 		return nil
 	}
-	if p.startAsync(r, done) == 0 {
-		done(nil, ErrOrigin)
+	if _, err := p.queueRequest(r, pendingRequest{callback: done}); err != nil {
+		done(nil, err)
 	}
+	return file
 }

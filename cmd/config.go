@@ -21,11 +21,12 @@ func (o *options) bind(f *pflag.FlagSet) {
 	f.StringVar(&o.Origin, "origin", "", "primary site origin (required for the worker)")
 	f.StringVar(&o.Profile, "profile", "", "encrypted session file (requires DOMWISP_KEY)")
 	f.BoolVar(&o.AllowExternal, "allow-external", false, "allow navigation to external public HTTPS pages")
-	f.BoolVar(&o.AllowPost, "allow-post", false, "allow POST on the primary origin, including from scripts")
+	f.BoolVar(&o.AllowPost, "allow-post", false, "allow POST on the primary origin and approved request origins")
 	f.StringArrayVar(&o.Uploads.Directories, "upload-dir", nil, "allow local uploads from this directory (repeatable)")
 	f.BoolVar(&o.Uploads.AllowExternal, "allow-external-uploads", false, "allow upload sources on public HTTPS sites")
 	f.Int64Var(&o.Uploads.MaxSize, "upload-max-size", 0, "maximum combined file bytes per upload (default 10 MiB)")
 	f.StringArrayVar(&o.JavaScript.ScriptOrigins, "script-origin", nil, "allow classic scripts from this HTTPS origin (repeatable)")
+	f.StringArrayVar(&o.JavaScript.RequestOrigins, "request-origin", nil, "allow cookie-free fetch and XHR to this HTTPS origin (repeatable)")
 	f.StringVar(&o.JavaScript.Timers, "timers", "", "page timers: virtual (default) or real")
 	f.IntVar(&o.JavaScript.MaxConcurrentRequests, "max-concurrent-requests", 0, "parallel fetch and XHR requests (default 6)")
 	f.StringVar(&o.Browser.UserAgent, "user-agent", "", "HTTP and JavaScript user agent")
@@ -53,7 +54,7 @@ func readConfig(path string) (domwisp.Config, error) {
 func (o *options) config(f *pflag.FlagSet, version string) (domwisp.Config, error) {
 	for _, name := range []string{
 		"config", "allow-post", "allow-external", "user-agent", "platform", "language", "selectors", "snapshot-limit",
-		"upload-dir", "allow-external-uploads", "upload-max-size", "script-origin", "timers", "max-concurrent-requests",
+		"upload-dir", "allow-external-uploads", "upload-max-size", "script-origin", "request-origin", "timers", "max-concurrent-requests",
 	} {
 		key := "DOMWISP_" + strings.ToUpper(strings.ReplaceAll(name, "-", "_"))
 		if value, ok := os.LookupEnv(key); ok && !f.Changed(name) {
@@ -84,6 +85,9 @@ func (o *options) config(f *pflag.FlagSet, version string) (domwisp.Config, erro
 	}
 	if f.Changed("script-origin") {
 		cfg.JavaScript.ScriptOrigins = o.JavaScript.ScriptOrigins
+	}
+	if f.Changed("request-origin") {
+		cfg.JavaScript.RequestOrigins = o.JavaScript.RequestOrigins
 	}
 	if f.Changed("timers") {
 		cfg.JavaScript.Timers = o.JavaScript.Timers
