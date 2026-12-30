@@ -78,11 +78,12 @@ func (p *page) scriptResponse(resp *response, err error, binary bool, sent int) 
 }
 
 type pendingRequest struct {
-	cancel   context.CancelFunc
-	callback func(*response, error) error
-	fetch    *fetchStream
-	budget   *requestBudget
-	module   bool
+	cancel    context.CancelFunc
+	callback  func(*response, error) error
+	fetch     *fetchStream
+	budget    *requestBudget
+	script    bool
+	moduleURL string
 }
 
 type networkResult struct {
@@ -120,20 +121,20 @@ func (p *page) startAsync(r *request, pending pendingRequest) int {
 }
 
 func (p *page) queueRequest(r *request, pending pendingRequest) (int, error) {
-	pending.module = r.script != nil
+	pending.script = r.script != nil
 	limit := maxRequests
-	if pending.module {
+	if pending.script {
 		limit = p.s.scripts.maxRequests
 	}
 	if len(p.pending) >= limit {
 		count := 0
 		for _, other := range p.pending {
-			if other.module == pending.module {
+			if other.script == pending.script {
 				count++
 			}
 		}
 		if count >= limit {
-			if pending.module {
+			if pending.script {
 				return 0, errScriptRequests
 			}
 			return 0, errors.New("request limit exceeded")
@@ -150,7 +151,7 @@ func (p *page) queueRequest(r *request, pending pendingRequest) (int, error) {
 	pending.cancel, pending.budget = cancel, p.turn.requestBudget
 	p.pending[id] = pending
 	results := p.results
-	ready := r.moduleReady
+	ready := r.scriptReady
 	var pull <-chan struct{}
 	if pending.fetch != nil {
 		pull = pending.fetch.pull

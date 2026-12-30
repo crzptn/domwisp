@@ -142,6 +142,54 @@ the nodes with `TreeWalker` or `NodeIterator`, and serialize them with
 `XMLSerializer`. Use `template.content.cloneNode(true)` to insert a copy into
 the page. Detached documents and template contents do not load scripts.
 
+`DOMParser.parseFromString()` accepts HTML, XML, XHTML and SVG. Malformed
+XML returns a document containing `parsererror`. Input is limited to 2 MiB.
+XML nesting is limited to 512 levels.
+
+### Components and animations
+
+Use `customElements.define()` to register autonomous elements such as
+`<dw-state>`. Existing elements upgrade in place. Domwisp calls connection,
+disconnection, adoption and observed attribute callbacks. Customized built-in
+elements using `extends` are unsupported.
+
+`Element.animate()` uses the page clock. Scripts can pause, resume, reverse,
+finish or cancel an animation and await its `finished` promise. Frame
+callbacks share a timestamp. Domwisp simulates timing without painting or
+interpolating CSS properties.
+
+The playground component parses HTML and XML, handles a microtask exception
+and a rejected promise, and runs a 120 ms animation. Look for `Shared frame`
+and `Animation finished`.
+
+```jsonl
+{"op":"click","selector":"#run-runtime"}
+{"op":"wait","ms":150}
+{"op":"snapshot","selector":"#runtime-result"}
+```
+
+### IndexedDB
+
+Pages can use `indexedDB.open()` to create and upgrade databases. Supported
+operations include read and write transactions, object stores, indexes, key
+ranges, cursors and structured values. A failed transaction rolls back its
+writes. Transactions run serially per database. Cursors read the matching
+records present when opened.
+
+Each origin has a separate 5 MiB quota for serialized IndexedDB data.
+The primary origin's databases persist across runs with an encrypted
+profile. Without a profile, data lasts until the session closes.
+
+Save a draft on the playground and read it after a reload.
+
+```jsonl
+{"op":"click","selector":"#db-add"}
+{"op":"reload"}
+{"op":"click","selector":"#db-read"}
+{"op":"snapshot","selector":"#db-result"}
+{"op":"click","selector":"#db-clear"}
+```
+
 `URL` and `URLSearchParams` are available automatically. A URL's `searchParams`
 stays in sync with its query string. Existing origin and POST rules apply to
 `fetch`, `XMLHttpRequest` and navigation.
@@ -169,6 +217,8 @@ This permission is independent of `--allow-external`, fetch and XHR.
 Domwisp runs classic `<script src>` tags and scripts added with `appendChild`.
 It checks `integrity` hashes using SHA-256, SHA-384 or SHA-512 when provided.
 
+External scripts download concurrently within the configured request limit.
+Classic scripts execute in document order within their loading phase.
 Sibling module imports download concurrently and evaluate in dependency order.
 Scripts, imports and dynamically inserted stylesheet links share the same
 origin policy and download budget per action. Stylesheet links fire `load`
@@ -180,6 +230,21 @@ graphs. Fetch and XHR keep their separate 2 MiB response limit.
 Actions `open`, `back`, `forward`, `reload`, `wait` and `waitFor` allow up to 90
 seconds overall and 30 seconds per document or script download. An earlier
 Go context deadline takes precedence.
+
+Within one session, Domwisp reuses compiled classic scripts and transformed
+module source when the origin, URL and downloaded bytes match. Each new page
+gets fresh globals and module state. The cache holds up to 64 entries with an
+8 MiB source budget. It skips responses over 4 MiB and those marked `no-store`.
+Requests and integrity checks still run on each load.
+
+The playground delays the first download. Both runs should show
+`first → second` with an increasing run number.
+
+```jsonl
+{"op":"click","selector":"#run-scripts"}
+{"op":"click","selector":"#run-scripts"}
+{"op":"snapshot","selector":"#script-result"}
+```
 
 The playground loads a pinned Day.js script on demand. Use the example config
 and an internet connection. The last command should show “Day.js · February 29, 2024”.
@@ -215,6 +280,11 @@ warnings show the error type, missing method or variable, and the line and
 column in the executed script. Line numbers can change after a transform.
 Blocked CDN scripts may include the origin. Domwisp omits URL paths, query
 strings, arbitrary exception messages and stack traces.
+
+Exceptions in event listeners and `queueMicrotask()` trigger a window
+`error` event. An uncaught promise rejection triggers `unhandledrejection`.
+Attaching a handler later triggers `rejectionhandled`. A handler attached
+during the same microtask checkpoint suppresses both events.
 
 Click the playground's warning button to try a missing method.
 
@@ -759,7 +829,7 @@ set `javascript.timers` to `"real"`. Timers keep running between commands.
 In Go, set `cfg.JavaScript.Timers = "real"` before calling `domwisp.New`.
 
 `setTimeout`, `setInterval`, `Date.now()` and `performance.now()` use the
-page clock. `requestAnimationFrame` schedules a callback after 16 ms.
+page clock. `requestAnimationFrame` schedules callbacks for the next 16 ms frame.
 `queueMicrotask` and promise handlers run before the next timer callback.
 The playground stops its interval after three ticks.
 
@@ -794,7 +864,7 @@ To test localStorage, repeat with `/login-with-to-local-storage`.
 {"op":"reload"}
 ```
 
-Cookies and localStorage stay in the worker session. To keep them across runs,
+Cookies, localStorage and IndexedDB stay in the worker session. To keep them across runs,
 add `--profile session.profile` and reuse the same `DOMWISP_KEY` (64 random hex
 digits). Restarting the test server invalidates its login tokens.
 

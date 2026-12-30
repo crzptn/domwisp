@@ -30,9 +30,9 @@ func compilePlatform() *sobek.Program {
 	src.WriteString("(function (host, root, url) {\n")
 	for _, file := range []string{
 		"events.js", "mutations.js", "nodes.js", "attributes.js", "style.js", "dom.js",
-		"selection.js", "traversal.js", "xml.js", "resize.js", "url.js", "location.js", "storage.js", "screen.js",
-		"timers.js", "performance.js", "crypto.js", "formdata.js", "structured_clone.js", "messaging.js", "history.js", "abort.js",
-		"third_party/web-streams-polyfill.js", "encoding.js",
+		"selection.js", "traversal.js", "xml.js", "custom_elements.js", "resize.js", "url.js", "location.js", "storage.js", "screen.js",
+		"timers.js", "animations.js", "performance.js", "crypto.js", "formdata.js", "structured_clone.js", "messaging.js", "history.js", "abort.js",
+		"indexeddb.js", "idb_store.js", "third_party/web-streams-polyfill.js", "encoding.js",
 		"intl.js", "intl_number.js", "intl_datetime.js", "relative_time.js",
 		"headers.js", "fetch.js", "xhr.js", "websocket.js", "eventsource.js", "keyboard.js", "scroll.js", "window.js",
 	} {
@@ -62,6 +62,7 @@ type page struct {
 	importsStarted   map[sobek.ModuleRecord]bool
 	startedScripts   map[*html.Node]bool
 	scriptQueue      []*html.Node
+	downloads        map[*html.Node]scriptDownload
 	currentScript    *html.Node
 	s                *Session
 	doc              *html.Node
@@ -142,14 +143,9 @@ func (p *page) warn(msg string) {
 func (p *page) withTurn(t *turn, run func() error) error {
 	p.turn, p.next, p.failure = t, nil, nil
 	defer func() { p.turn = nil }()
+	defer p.releaseScriptDownloads()
 	p.diagnostics.unhandled = make(map[*sobek.Promise]bool)
-	p.vm.SetPromiseRejectionTracker(func(promise *sobek.Promise, op sobek.PromiseRejectionOperation) {
-		if op == sobek.PromiseRejectionReject {
-			p.diagnostics.unhandled[promise] = true
-		} else {
-			delete(p.diagnostics.unhandled, promise)
-		}
-	})
+	p.vm.SetPromiseRejectionTracker(p.diagnostics.track)
 	interrupted := make(chan struct{})
 	stop := context.AfterFunc(t.ctx, func() {
 		p.vm.Interrupt("deadline")
@@ -163,21 +159,28 @@ func (p *page) withTurn(t *turn, run func() error) error {
 	}()
 	defer func() {
 		p.vm.SetPromiseRejectionTracker(nil)
-		for promise := range p.diagnostics.unhandled {
-			if t.ctx.Err() != nil || len(p.warnings) >= maxWarnings {
-				break
-			}
-			p.warn(p.describeJS("unhandled promise rejection", promise.Result()))
-		}
+		p.diagnostics.rejections = nil
 		p.diagnostics.unhandled = nil
 	}()
 	err := run()
+	prefetched := 0
 	// Return through Sobek between tasks so promise callbacks run first.
 	for steps := 0; err == nil && t.ctx.Err() == nil && p.dispatch != nil && p.next == nil && p.failure == nil; steps++ {
 		if steps >= 1000 {
 			return errors.New("page task limit reached")
 		}
+		if len(p.diagnostics.rejections) > 0 {
+			err = p.notifyRejections()
+			continue
+		}
 		if len(p.scriptQueue) > 0 {
+			if prefetched == 0 {
+				prefetched = len(p.scriptQueue)
+				if prefetched > 1 {
+					p.prefetchScripts(p.scriptQueue)
+				}
+			}
+			prefetched--
 			script := p.scriptQueue[0]
 			p.scriptQueue = p.scriptQueue[1:]
 			err = p.runScript(script)
@@ -288,7 +291,9 @@ func (p *page) initialize() error {
 	}
 	p.dispatch, _ = sobek.AssertFunction(v)
 	var deferred []*html.Node
-	for _, node := range cascadia.QueryAll(p.doc, cascadia.MustCompile("script")) {
+	nodes := cascadia.QueryAll(p.doc, cascadia.MustCompile("script"))
+	p.prefetchScripts(nodes)
+	for _, node := range nodes {
 		if !has(node, "async") && (isModule(node) || (has(node, "defer") && has(node, "src"))) {
 			deferred = append(deferred, node)
 			continue
@@ -331,12 +336,17 @@ func (p *page) bindings() map[string]any {
 		"screenWidth":   screen.Width, "screenHeight": screen.Height,
 		"colorDepth": screen.ColorDepth, "devicePixelRatio": screen.DevicePixelRatio,
 		"width": viewport.Width, "height": viewport.Height,
-		"parseURL":   parseURL,
-		"decodeForm": decodeForm,
-		"encodeForm": encodeForm,
-		"storage":    profile.storage,
-		"cookie":     func() string { return profile.documentCookie(p.url) },
-		"setCookie":  func(raw string) { profile.setDocumentCookie(p.url, raw) },
+		"parseURL":      parseURL,
+		"parseDocument": p.parseDocument,
+		"decodeForm":    decodeForm,
+		"encodeForm":    encodeForm,
+		"storage":       profile.storage,
+		"database":      profile.database,
+		"reportError": func(value sobek.Value) {
+			p.warn(p.describeJS("JavaScript callback failed", value))
+		},
+		"cookie":    func() string { return profile.documentCookie(p.url) },
+		"setCookie": func(raw string) { profile.setDocumentCookie(p.url, raw) },
 		"matches": func(id int, selector string) bool {
 			m, err := compileSelector(selector)
 			if err != nil {

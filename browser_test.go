@@ -706,3 +706,24 @@ func TestMessaging(t *testing.T) {
 		t.Fatalf("reply: %+v %v", page, err)
 	}
 }
+
+func TestIndexedDBProfileAndRollback(t *testing.T) {
+	server := httptest.NewServer(fixture(t, "indexeddb.html"))
+	t.Cleanup(server.Close)
+	cfg := Config{Origin: server.URL, Profile: filepath.Join(t.TempDir(), "profile"), Key: bytes.Repeat([]byte{1}, 32)}
+	session := start(t, cfg)
+	if p := do(t, session, Action{Op: "open", URL: "/write"}); p.Text != "Rolled back ConstraintError" || len(p.Warnings) > 0 {
+		t.Fatalf("transaction: %+v", p)
+	}
+	session.Close()
+	data, err := os.ReadFile(cfg.Profile)
+	if err != nil || bytes.Contains(data, []byte("draft-secret")) {
+		t.Fatalf("encrypted profile: %v", err)
+	}
+	if p := do(t, start(t, cfg), Action{Op: "open", URL: "/read"}); p.Text != "2:next|1:go" || len(p.Warnings) > 0 {
+		t.Fatalf("restored drafts: %+v", p)
+	}
+	if p := do(t, start(t, Config{Origin: server.URL}), Action{Op: "open", URL: "/read"}); p.Text != "empty" {
+		t.Fatalf("fresh profile: %+v", p)
+	}
+}

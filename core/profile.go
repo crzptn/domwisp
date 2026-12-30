@@ -22,20 +22,21 @@ import (
 // and expiry, so capture Set-Cookie records (including redirects) for resume.
 type profile struct {
 	*cookiejar.Jar
-	mu              sync.Mutex // HTTP responses can update cookies while scripts access storage.
-	cookiesDisabled bool
-	local, tab      storage
-	path            string
-	aead            cipher.AEAD
-	scope           []byte
-	records         []*http.Cookie
-	dirty           bool
+	mu                    sync.Mutex // HTTP responses can update cookies while scripts access storage.
+	cookiesDisabled       bool
+	local, tab, databases storage
+	path                  string
+	aead                  cipher.AEAD
+	scope                 []byte
+	records               []*http.Cookie
+	dirty                 bool
 }
 
 // Session storage belongs to a live tab and never goes to disk.
 type diskProfile struct {
-	Cookies []*http.Cookie    `json:"cookies"`
-	Local   map[string]string `json:"localStorage"`
+	Databases map[string]string `json:"indexedDB,omitempty"`
+	Cookies   []*http.Cookie    `json:"cookies"`
+	Local     map[string]string `json:"localStorage"`
 }
 
 func emptyJar() *cookiejar.Jar {
@@ -76,6 +77,11 @@ func newProfile(origin *url.URL, path string, key []byte) (*profile, error) {
 		return nil, err
 	}
 	p.records = disk.Cookies
+	for key, value := range disk.Databases {
+		if !p.databases.set(key, value) {
+			return nil, errors.New("profile exceeds IndexedDB quota")
+		}
+	}
 	for key, value := range disk.Local {
 		if !p.local.set(key, value) {
 			return nil, errors.New("profile exceeds localStorage quota")
@@ -208,7 +214,7 @@ func (p *profile) save() error {
 	if !p.dirty {
 		return nil
 	}
-	raw, err := json.Marshal(diskProfile{Cookies: p.records, Local: p.local.items})
+	raw, err := json.Marshal(diskProfile{Cookies: p.records, Local: p.local.items, Databases: p.databases.items})
 	if err != nil {
 		return err
 	}

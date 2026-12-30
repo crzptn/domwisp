@@ -32,12 +32,18 @@ func (s *storage) set(key, value string) bool {
 }
 
 func (p *profile) storage(tab bool, op, key, value string) any {
-	p.mu.Lock()
-	defer p.mu.Unlock()
 	s := &p.local
 	if tab {
 		s = &p.tab
 	}
+	return p.accessStorage(s, op, key, value)
+}
+func (p *profile) database(op, key, value string) any {
+	return p.accessStorage(&p.databases, op, key, value)
+}
+func (p *profile) accessStorage(s *storage, op, key, value string) any {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	switch op {
 	case "get":
 		if v, ok := s.items[key]; ok {
@@ -62,7 +68,7 @@ func (p *profile) storage(tab bool, op, key, value string) any {
 	default:
 		return false
 	}
-	if !tab {
+	if s != &p.tab {
 		p.dirty = true
 	}
 	return true

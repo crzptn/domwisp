@@ -610,3 +610,89 @@ byId('run-checks').onclick = async () => {
   if (reason instanceof DOMException) report(reason.name)
   channel.port2.postMessage(btoa('delivered'))
 }
+
+byId('run-runtime').onclick = () => {
+  const parser = new DOMParser()
+  const state = parser.parseFromString('<state>Ready</state>', 'application/xml').documentElement.textContent
+  const message = parser.parseFromString('<p>Parsed HTML</p>', 'text/html').body.textContent
+  const result = byId('runtime-result')
+  const badge = document.createElement('dw-state')
+  result.replaceChildren(badge)
+  if (!customElements.get('dw-state')) {
+    customElements.define('dw-state', class extends HTMLElement {
+      static get observedAttributes() { return ['label'] }
+      connectedCallback() { this.textContent = 'Connected' }
+      attributeChangedCallback(name, old, value) { this.textContent += ' · ' + value }
+    })
+  }
+  badge.setAttribute('label', state)
+  const log = text => badge.append(' · ' + text)
+  customElements.whenDefined('dw-state').then(() => log(message))
+  const problem = new Error('Demo')
+  const caught = event => {
+    if (event.error !== problem) return
+    event.preventDefault()
+    window.removeEventListener('error', caught)
+    log('Microtask error caught')
+  }
+  window.addEventListener('error', caught)
+  queueMicrotask(() => { throw problem })
+  const rejected = Promise.reject(problem)
+  const onReject = event => {
+    if (event.promise !== rejected) return
+    event.preventDefault()
+    window.removeEventListener('unhandledrejection', onReject)
+    rejected.catch(() => log('Rejection caught'))
+  }
+  const handled = event => {
+    if (event.promise !== rejected) return
+    window.removeEventListener('rejectionhandled', handled)
+    log('Handled')
+  }
+  window.addEventListener('unhandledrejection', onReject)
+  window.addEventListener('rejectionhandled', handled)
+  let first
+  requestAnimationFrame(time => { first = time })
+  requestAnimationFrame(time => log(first === time ? 'Shared frame' : 'Separate frames'))
+  const animation = badge.animate([{opacity: 0.4}, {opacity: 1}], 120)
+  animation.finished.then(() => log('Animation finished'))
+}
+
+let scriptRun = 0
+byId('run-scripts').onclick = () => {
+  const output = byId('script-result')
+  output.textContent = 'Loading…'
+  scriptRun++
+  for (const file of ['first', 'second']) {
+    const script = document.createElement('script')
+    script.async = false
+    script.dataset.run = scriptRun
+    script.src = '/modules/' + file + '.js'
+    script.onload = () => script.remove()
+    script.onerror = () => { output.textContent = 'Script failed'; script.remove() }
+    document.head.appendChild(script)
+  }
+}
+
+function showDrafts(action) {
+  const output = byId('db-result')
+  const open = indexedDB.open('playground', 1)
+  open.onupgradeneeded = () => open.result.createObjectStore('drafts', {autoIncrement: true})
+  open.onerror = () => { output.textContent = open.error.name }
+  open.onsuccess = () => {
+    const db = open.result
+    const tx = db.transaction('drafts', action === 'read' ? 'readonly' : 'readwrite')
+    const drafts = tx.objectStore('drafts')
+    if (action === 'add') drafts.add({title:'Untitled', tags:new Set(['draft'])})
+    if (action === 'clear') drafts.clear()
+    const read = drafts.getAll()
+    tx.oncomplete = () => {
+      const rows = read.result
+      const last = rows[rows.length - 1]
+      output.textContent = last ? rows.length + ' saved · ' + last.title + ' · ' + [...last.tags].join(', ') : 'No drafts'
+      db.close()
+    }
+    tx.onabort = () => { output.textContent = tx.error.name; db.close() }
+  }
+}
+for (const op of ['add', 'read', 'clear']) byId('db-' + op).onclick = () => showDrafts(op)

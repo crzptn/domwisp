@@ -3,6 +3,16 @@ const htmlNS = 'http://www.w3.org/1999/xhtml'
 const svgNS = 'http://www.w3.org/2000/svg'
 const mathNS = 'http://www.w3.org/1998/Math/MathML'
 
+function insertAdjacent(target, position, node) {
+  switch (position) {
+    case 'beforebegin': return target.parentNode?.insertBefore(node, target) ?? null
+    case 'afterbegin': return target.insertBefore(node, target.firstChild)
+    case 'beforeend': return target.appendChild(node)
+    case 'afterend': return target.parentNode?.insertBefore(node, target.nextSibling) ?? null
+    default: throw new DOMException('Invalid position', 'SyntaxError')
+  }
+}
+
 function elementClass(id) {
   const ns = host.namespace(id)
   if (ns === 'svg') return host.tag(id) === 'svg' ? SVGSVGElement : SVGElement
@@ -16,6 +26,7 @@ class Element extends ParentNode {
     const root = Object.setPrototypeOf(document.createDocumentFragment(), ShadowRoot.prototype)
     Object.defineProperties(root, {host: {value: this}, mode: {value: mode}})
     shadowRoots.set(this, root)
+    hasShadowRoots = true
     return root
   }
   get shadowRoot() {
@@ -96,9 +107,10 @@ class Element extends ParentNode {
     k = attributeKey(this, k)
     v = String(v)
     if (k === 'type' && this.type === 'file' && v.toLowerCase() !== 'file') clearFiles(this)
-    const oldValue = observing ? this.getAttribute(k) : null
+    const oldValue = observing || customState.has(this) ? this.getAttribute(k) : null
     host.set(ids.get(this), k, v)
     if (observing) mutation(this, 'attributes', {attributeName: k, oldValue})
+    attributeChanged(this, k, oldValue, v)
     queueResize(this)
   }
   removeAttribute(k) {
@@ -108,23 +120,25 @@ class Element extends ParentNode {
     if (oldValue === null) return
     host.unset(ids.get(this), k)
     if (observing) mutation(this, 'attributes', {attributeName: k, oldValue})
+    attributeChanged(this, k, oldValue, null)
     queueResize(this)
   }
   insertAdjacentElement(position, element) {
     if (!(element instanceof Element)) throw new TypeError("expected element")
-    switch (String(position).toLowerCase()) {
-      case "beforebegin": return this.parentNode?.insertBefore(element, this) ?? null
-      case "afterbegin": return this.insertBefore(element, this.firstChild)
-      case "beforeend": return this.appendChild(element)
-      case "afterend": return this.parentNode?.insertBefore(element, this.nextSibling) ?? null
-      default: throw new DOMException("invalid position", "SyntaxError")
-    }
+    return insertAdjacent(this, String(position).toLowerCase(), element)
+  }
+  insertAdjacentHTML(position, src) {
+    position = position.toLowerCase()
+    if (!definitions.size && !observing) return host.setMarkup(ids.get(this), String(src), position)
+    const outside = position === 'beforebegin' || position === 'afterend'
+    const range = this.ownerDocument.createRange()
+    range.selectNodeContents(outside ? this.parentNode : this)
+    insertAdjacent(this, position, range.createContextualFragment(String(src)))
   }
   get innerText() { return this.textContent }
   set innerText(v) { this.textContent = v }
   get innerHTML() { return host.markup(ids.get(this)) }
   set innerHTML(v) { replaceContents(this, () => host.setMarkup(ids.get(this), String(v), 'replace')) }
-  insertAdjacentHTML(position, src) { host.setMarkup(ids.get(this), String(src), position.toLowerCase()) }
   get isContentEditable() { return host.editable(ids.get(this)) }
   get contentEditable() {
     if (this.isContentEditable) return this.getAttribute('contenteditable').toLowerCase() || 'true'
@@ -225,7 +239,9 @@ Object.defineProperties(document, {
   cookie: {get: () => host.cookie(), set: v => host.setCookie(String(v))}
 })
 
-class HTMLElement extends Element {}
+class HTMLElement extends Element {
+  constructor() { return constructElement(new.target) }
+}
 class SVGElement extends Element {}
 class SVGSVGElement extends SVGElement {}
 const htmlClasses = new Map()

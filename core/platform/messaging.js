@@ -45,13 +45,40 @@ class MessageChannel {
   }
 }
 
+let reportingError = false
+function notifyError(error, filename = '', lineno = 0, colno = 0) {
+  if (reportingError) return true
+  reportingError = true
+  try {
+    let message = 'Script error'
+    try {
+      const value = error && typeof error === 'object' ? Object.getOwnPropertyDescriptor(error, 'message')?.value : error
+      if (typeof value === 'string') message = value
+    } catch {}
+    return globalThis.dispatchEvent(new ErrorEvent('error', {cancelable: true, error, message, filename, lineno, colno}))
+  } finally {
+    reportingError = false
+  }
+}
 function reportError(error) {
-  dispatchEvent(new ErrorEvent('error', {error, message: String(error?.message ?? error)}))
+  if (notifyError(error)) host.reportError(error)
 }
 class ErrorEvent extends Event {
   constructor(type, init = {}) {
     super(type, init)
     this.message = init.message || ''
     this.error = init.error
+    this.filename = init.filename || ''
+    this.lineno = init.lineno || 0
+    this.colno = init.colno || 0
   }
 }
+
+class PromiseRejectionEvent extends Event {
+  constructor(type, init) {
+    super(type, init)
+    this.promise = init.promise
+    this.reason = init.reason
+  }
+}
+const rejectedPromises = new WeakSet()

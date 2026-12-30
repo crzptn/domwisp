@@ -1,0 +1,17 @@
+<!doctype html>
+<p></p>
+<script>
+  const log = s => document.querySelector('p').append(s + ' ')
+  window.addEventListener('error', e => { log(e.error.name); e.preventDefault() })
+  window.addEventListener('unhandledrejection', e => {
+    e.preventDefault()
+    log('unhandled')
+    e.promise.catch(() => log('caught'))
+  })
+  window.addEventListener('rejectionhandled', e => log('handled'))
+  const early = Promise.reject('early')
+  queueMicrotask(() => early.catch(() => log('early')))
+  queueMicrotask(() => { throw new TypeError('private') })
+  Promise.reject('late')
+  setTimeout(() => { throw new RangeError('private') }, 1)
+</script>

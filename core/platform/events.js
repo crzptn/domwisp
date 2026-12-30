@@ -1,3 +1,4 @@
+const listenerFailures = new WeakSet()
 const listeners = new WeakMap()
 
 class Event {
@@ -46,11 +47,17 @@ function invokeListeners(current, event, capture) {
   event.currentTarget = current
   const type = event.type
   if (!capture && !event.immediate) {
-    let handler = current['on' + type]
-    if (!handler && current instanceof Element && current.hasAttribute('on' + type)) {
-      handler = new Function('event', current.getAttribute('on' + type))
-    }
-    if (typeof handler === 'function' && handler.call(current, event) === false) event.preventDefault()
+    try {
+      let handler = current['on' + type]
+      if (!handler && current instanceof Element && current.hasAttribute('on' + type)) {
+        handler = new Function('event', current.getAttribute('on' + type))
+      }
+      if (typeof handler === 'function') {
+        if (current === globalThis && event instanceof ErrorEvent && type === 'error') {
+          if (handler.call(current, event.message, event.filename, event.lineno, event.colno, event.error) === true) event.preventDefault()
+        } else if (handler.call(current, event) === false) event.preventDefault()
+      }
+    } catch (error) { listenerFailures.add(event); reportError(error) }
   }
   const list = listeners.get(current)?.get(eventKey(type, capture))
   if (!list) return
@@ -58,8 +65,10 @@ function invokeListeners(current, event, capture) {
     if (event.immediate) break
     if (!list.has(fn)) continue
     if (options?.once) list.delete(fn)
-    if (typeof fn === 'function') fn.call(current, event)
-    else fn.handleEvent(event)
+    try {
+      if (typeof fn === 'function') fn.call(current, event)
+      else fn.handleEvent(event)
+    } catch (error) { listenerFailures.add(event); reportError(error) }
   }
 }
 
@@ -87,6 +96,10 @@ class EventTarget {
         path.push(node)
       }
       if (node === document) path.push(globalThis)
+    } else if (this instanceof IDBRequest && this.transaction) {
+      path.push(this.transaction, this.transaction.db)
+    } else if (this instanceof IDBTransaction) {
+      path.push(this.db)
     }
     try {
       event.eventPhase = 1

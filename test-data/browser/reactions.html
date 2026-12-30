@@ -1,0 +1,39 @@
+<!doctype html>
+<x-badge label="new"></x-badge><p></p>
+<script>
+  const badge = document.querySelector('x-badge')
+  const log = s => document.querySelector('p').append(s + ' ')
+  customElements.whenDefined('x-badge').then(() => log('defined'))
+  class Badge extends HTMLElement {
+    static get observedAttributes() { return ['label'] }
+    constructor() { super(); this.names = [] }
+    attributeChangedCallback(name, old, value) { this.names.push(value) }
+    connectedCallback() { log(this.names.join('/')) }
+    disconnectedCallback() { log('removed') }
+    adoptedCallback(from, to) { log(this.ownerDocument === to && from !== to ? 'adopted' : 'wrong') }
+  }
+  customElements.define('x-badge', Badge)
+  document.implementation.createHTMLDocument().adoptNode(badge)
+  badge.setAttribute('label', 'read')
+  document.body.append(badge)
+  const mount = document.createElement('section')
+  mount.innerHTML = '<x-badge label="parsed"></x-badge>'
+  document.body.append(mount)
+  const other = new Badge()
+  other.setAttribute('label', 'created')
+  document.body.append(other)
+  const animation = badge.animate({opacity: [0, 1]}, {duration: 24})
+  animation.finished.then(() => log('done'))
+  animation.pause()
+  setTimeout(() => animation.play(), 8)
+  const canceled = other.animate([], 10)
+  canceled.finished.catch(e => log(e.name))
+  canceled.cancel()
+  requestAnimationFrame(time => {
+    log(time)
+    queueMicrotask(() => log('between'))
+    cancelAnimationFrame(skip)
+  })
+  setTimeout(() => requestAnimationFrame(time => log(time)), 4)
+  const skip = requestAnimationFrame(() => log('unexpected'))
+</script>

@@ -40,3 +40,21 @@ class XMLSerializer {
     return serializeXML(node, null)
   }
 }
+
+class XMLDocument extends Document {}
+
+class DOMParser {
+  parseFromString(source, type) {
+    type = String(type)
+    if (!['text/html', 'text/xml', 'application/xml', 'application/xhtml+xml', 'image/svg+xml'].includes(type)) {
+      throw new TypeError('Unsupported document type')
+    }
+    const root = wrap(host.parseDocument(String(source), type))
+    Object.setPrototypeOf(root, type === 'text/html' ? Document.prototype : XMLDocument.prototype)
+    Object.defineProperties(root, {
+      contentType: {value: type}, readyState: {value: 'complete'},
+      URL: {value: location.href}, documentURI: {value: location.href}
+    })
+    return root
+  }
+}

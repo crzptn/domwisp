@@ -66,10 +66,10 @@ class LoginHandler(BaseHTTPRequestHandler):
 <h1>{title}</h1><main>{content}</main></html>""".encode()
         self.send_body(body, status)
 
-    def send_body(self, body, status=200, content_type="text/html"):
+    def send_body(self, body, status=200, content_type="text/html", cache="no-store"):
         self.send_response(status)
         self.send_header("Content-Type", f"{content_type}; charset=utf-8")
-        self.send_header("Cache-Control", "no-store")
+        self.send_header("Cache-Control", cache)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -83,6 +83,11 @@ class LoginHandler(BaseHTTPRequestHandler):
             self.send_body(INDEX.read_bytes())
         elif self.route == "/index.js":
             self.send_body(INDEX.with_suffix(".js").read_bytes(), content_type="text/javascript")
+        elif self.route in ("/modules/first.js", "/modules/second.js"):
+            if self.route == "/modules/first.js":
+                time.sleep(0.15)
+            self.send_body((INDEX.parent / self.route[1:]).read_bytes(),
+                           content_type="text/javascript", cache="private, no-cache")
         elif self.route in ("/modules/counter.js", "/modules/step.js"):
             self.send_body((INDEX.parent / self.route[1:]).read_bytes(), content_type="text/javascript")
         elif self.route == "/modules/large.js":

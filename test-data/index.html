@@ -155,6 +155,22 @@
         <p id="warning-result" role="status"></p>
       </section>
 
+      <section id="runtime">
+        <h2 class="text-[17px] font-semibold tracking-tight">Page lifecycle</h2>
+        <button id="run-runtime">Run a component</button>
+        <p id="runtime-result" role="status">Waiting for a component</p>
+        <button id="run-scripts">Load two scripts</button>
+        <p id="script-result" role="status">Run twice to reuse compiled scripts.</p>
+      </section>
+
+      <section id="database">
+        <h2 class="text-[17px] font-semibold tracking-tight">IndexedDB</h2>
+        <button id="db-add">Save a draft</button>
+        <button id="db-read">Read drafts</button>
+        <button id="db-clear">Clear drafts</button>
+        <p id="db-result" role="status">Save a draft, reload and read it back.</p>
+      </section>
+
       <section id="modules">
         <h2 class="text-[17px] font-semibold tracking-tight">ES modules and import maps</h2>
         <button id="module-step">Import and increment</button>

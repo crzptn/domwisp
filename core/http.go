@@ -16,7 +16,7 @@ type request struct {
 	delta                     int
 	document                  bool
 	script                    *scriptBudget
-	moduleReady               chan networkResult
+	scriptReady               chan networkResult
 	browse                    bool // explicit navigation by the caller
 	api, credentials          bool // fetch or XHR and its credentials mode
 	replace                   bool // location.replace

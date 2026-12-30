@@ -248,3 +248,36 @@ func TestScrollStepsStopOnNavigation(t *testing.T) {
 		t.Fatalf("scroll continued on the new document: %+v", p)
 	}
 }
+
+func TestCustomElementReactionsAndFrames(t *testing.T) {
+	s, _ := openFixture(t, "reactions.html")
+	p := do(t, s, Action{Op: "wait", MS: 31})
+	if p.Text != "new removed adopted adopted new/read parsed created defined AbortError 16 between 16" || len(p.Warnings) != 0 {
+		t.Fatalf("upgrade, callbacks and frame order: %+v", p)
+	}
+	if got := do(t, s, Action{Op: "wait", MS: 1}); got.Text != p.Text+" done" {
+		t.Fatalf("resumed animation: %+v", got)
+	}
+}
+
+func TestScriptErrorEvents(t *testing.T) {
+	s, _ := openFixture(t, "error-events.html")
+	p := do(t, s, Action{Op: "wait", MS: 1})
+	if p.Text != "TypeError early unhandled caught handled RangeError" || len(p.Warnings) != 0 {
+		t.Fatalf("error delivery: %+v", p)
+	}
+}
+
+func TestDetachedParsing(t *testing.T) {
+	_, p := openFixture(t, "parse-documents.html")
+	if p.Text != "Hello & bye Unread" || p.Title != "Inert" || len(p.Warnings) != 0 {
+		t.Fatalf("parsed documents: %+v", p)
+	}
+}
+
+func TestBlockedDatabaseUpgrade(t *testing.T) {
+	_, p := openFixture(t, "database-upgrade.html")
+	if p.Text != "1→2 blocked AbortError 1:inbox 0" || len(p.Warnings) != 0 {
+		t.Fatalf("aborted schema upgrade and deletion: %+v", p)
+	}
+}

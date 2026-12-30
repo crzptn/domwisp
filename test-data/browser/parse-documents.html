@@ -1,0 +1,15 @@
+<!doctype html>
+<main></main>
+<script>
+  const parser = new DOMParser()
+  const page = parser.parseFromString('<title>Inert</title><p>Hello &amp; bye</p><script>document.title="ran"<\/script>', 'text/html')
+  const xml = parser.parseFromString('<feed><entry id="1">Unread</entry></feed>', 'application/xml')
+  const bad = parser.parseFromString('<broken>', 'text/xml')
+  const svg = parser.parseFromString('<svg xmlns="http://www.w3.org/2000/svg"><circle r="4"/></svg>', 'image/svg+xml')
+  const circles = svg.getElementsByTagNameNS('http://www.w3.org/2000/svg', 'circle')
+  if (page.defaultView === null && bad.querySelector('parsererror') && circles.length === 1 && !xml.getElementsByTagName('Entry').length) {
+    const reply = document.querySelector('main')
+    reply.append(document.importNode(page.querySelector('p'), true), xml.getElementsByTagName('entry')[0].textContent)
+    document.title = page.title
+  }
+</script>

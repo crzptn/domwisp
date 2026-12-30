@@ -1,0 +1,44 @@
+<!doctype html>
+<main></main>
+<script>
+  const out = document.querySelector('main')
+  const request = indexedDB.open('inbox', 1)
+  request.onupgradeneeded = () => {
+    const store = request.result.createObjectStore('drafts', {keyPath: 'id', autoIncrement: true})
+    store.createIndex('bySubject', 'subject', {unique: true})
+  }
+  request.onsuccess = () => {
+    const db = request.result
+    if (location.pathname === '/write') {
+      const tx = db.transaction('drafts', 'readwrite')
+      const stores = tx.objectStore('drafts')
+      const draft = {subject: 'draft-secret', metadata: new Map([['tags', new Set(['go'])]])}
+      draft.self = draft
+      stores.add(draft)
+      draft.subject = 'mutated'
+      stores.add({subject: 'next'})
+      tx.oncomplete = () => {
+        const conflict = db.transaction('drafts', 'readwrite')
+        const store = conflict.objectStore('drafts')
+        store.delete(1)
+        store.add({subject: 'next'})
+        conflict.onabort = () => { out.textContent = 'Rolled back ' + conflict.error.name }
+      }
+      return
+    }
+    const tx = db.transaction(['drafts'])
+    const store = tx.objectStore('drafts')
+    const keys = []
+    const cursor = store.index('bySubject').openCursor(IDBKeyRange.lowerBound('a'), 'prev')
+    cursor.onsuccess = () => {
+      const row = cursor.result
+      if (!row) {
+        out.textContent = keys.join('|') || 'empty'
+        return
+      }
+      const draft = row.value
+      keys.push(row.primaryKey + ':' + (draft.self === draft ? [...draft.metadata.get('tags')] : draft.subject))
+      row.continue()
+    }
+  }
+</script>

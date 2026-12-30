@@ -122,26 +122,31 @@ class Node extends EventTarget {
     if (node instanceof Document) throw new DOMException('Cannot insert a document', 'HierarchyRequestError')
     const ref = before == null ? 0 : nodeID(before)
     const id = nodeID(node)
-    if (!observing) {
+    if (!observing && !definitions.size) {
       host.insert(nodeID(this), id, ref)
       return node
     }
     const addedNodes = node instanceof DocumentFragment ? [...node.childNodes] : [node]
     const parent = node instanceof DocumentFragment ? node : node.parentNode
+    const oldDoc = definitions.size && node.ownerDocument
+    const connected = definitions.size && node.isConnected
     const previousSibling = addedNodes[0]?.previousSibling
     const nextSibling = addedNodes[addedNodes.length - 1]?.nextSibling
     host.insert(nodeID(this), id, ref)
     if (!addedNodes.length || node === before) return node
     if (parent) mutation(parent, 'childList', {removedNodes: addedNodes, previousSibling, nextSibling})
     mutation(this, 'childList', {addedNodes, previousSibling: addedNodes[0].previousSibling, nextSibling: before ?? null})
+    if (definitions.size) for (const child of addedNodes) connectTree(child, oldDoc, connected)
     return node
   }
   appendChild(node) { return this.insertBefore(node, null) }
   removeChild(node) {
+    const connected = definitions.size && node.isConnected
     const change = observing && {removedNodes: [node], previousSibling: node.previousSibling, nextSibling: node.nextSibling}
     host.remove(nodeID(this), nodeID(node))
     ownedBy(node, this instanceof Document ? this : this.ownerDocument)
     if (change) mutation(this, 'childList', change)
+    if (connected) disconnectTree(node)
     return node
   }
   replaceChild(node, old) {
@@ -204,8 +209,18 @@ class ParentNode extends Node {
   }
   querySelector(s) { return this.querySelectorAll(s)[0] || null }
   getElementsByTagName(name) {
-    name = String(name).toUpperCase()
-    return liveList(() => this.querySelectorAll('*').filter(el => name === '*' || el.tagName === name), true)
+    name = String(name)
+    const lower = name.toLowerCase()
+    return liveList(() => {
+      const xml = (this.ownerDocument || this) instanceof XMLDocument
+      return this.querySelectorAll('*').filter(el => name === '*' ||
+        el.localName === (!xml && el.namespaceURI === htmlNS ? lower : name))
+    }, true)
+  }
+  getElementsByTagNameNS(namespace, name) {
+    const ns = namespace || null
+    return liveList(() => this.querySelectorAll('*').filter(el =>
+      (ns === '*' || el.namespaceURI === ns) && (name === '*' || el.localName === name)), true)
   }
   getElementsByClassName(names) {
     const tokens = String(names).trim().split(/\s+/)
@@ -229,10 +244,23 @@ class Document extends ParentNode {
     el.textContent = value
   }
   importNode(node, deep) { return ownedBy(node.cloneNode(deep), this) }
-  createElement(name) { return ownedBy(wrap(host.create(String(name), '')), this) }
+  adoptNode(node) {
+    nodeID(node)
+    if (node instanceof Document || node instanceof ShadowRoot) throw new DOMException('Invalid node', 'NotSupportedError')
+    const oldDoc = node.ownerDocument
+    node.remove()
+    ownedBy(node, this)
+    if (oldDoc !== this) customTree(node, el => react(el, 'adoptedCallback', oldDoc, this))
+    return node
+  }
+  createElement(name) {
+    const el = ownedBy(wrap(host.create(String(name), '')), this)
+    return definitions.size ? upgradeElement(el) : el
+  }
   createElementNS(namespace, name) {
     const ns = namespace === htmlNS ? '' : namespace === svgNS ? 'svg' : namespace === mathNS ? 'math' : namespace || 'null'
-    return ownedBy(wrap(host.create(String(name), ns)), this)
+    const el = ownedBy(wrap(host.create(String(name), ns)), this)
+    return definitions.size ? upgradeElement(el) : el
   }
   createTextNode(text) { return ownedBy(new Text(text), this) }
   createComment(text) { return ownedBy(new Comment(text), this) }

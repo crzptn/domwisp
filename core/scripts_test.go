@@ -216,3 +216,101 @@ func TestDynamicModuleDownload(t *testing.T) {
 		t.Fatalf("concurrent imports: %+v %v, downloads %d", p, err, requests.Load())
 	}
 }
+
+func TestClassicScriptDownloadsAndReuse(t *testing.T) {
+	second := make(chan struct{})
+	var request atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/" {
+			http.ServeFile(w, r, "../test-data/browser/scripts.html")
+			return
+		}
+		w.Header().Set("Content-Type", "text/javascript")
+		switch r.URL.Path {
+		case "/first.js":
+			select {
+			case <-second:
+			case <-time.After(3 * time.Second):
+				t.Error("classic script downloads were serialized")
+			}
+			io.WriteString(w, "let order = 'first'")
+		case "/second.js":
+			n := request.Add(1)
+			if n == 1 {
+				close(second)
+			}
+			if n < 3 {
+				io.WriteString(w, "order += ' second'")
+			} else {
+				io.WriteString(w, "order += ' changed'")
+			}
+		case "/private.js":
+			w.Header().Set("Cache-Control", "private, no-store")
+			io.WriteString(w, "document.querySelector('p').textContent = order")
+		}
+	}))
+	t.Cleanup(server.Close)
+	s, err := New(Config{Origin: server.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	for i, want := range []string{"first second", "first second", "first changed"} {
+		old := s.cache.entries
+		var previous compiledScript
+		if len(old) > 0 {
+			previous = old[len(old)-1]
+		}
+		p, err := s.Open(t.Context(), "/")
+		if err != nil || p.Text != want || len(p.Warnings) > 0 {
+			t.Fatalf("load %d: %+v %v", i, p, err)
+		}
+		if len(s.cache.entries) != 2 || i == 1 && previous.program != s.cache.entries[1].program {
+			t.Fatal("cache missed an unchanged script or retained no-store content")
+		}
+	}
+}
+
+func TestRemovedScriptDownloads(t *testing.T) {
+	started := make(chan struct{}, 2)
+	canceled := make(chan struct{}, 2)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/":
+			http.ServeFile(w, r, "../test-data/browser/discard-scripts.html")
+		case "/first.js":
+			for range 2 {
+				select {
+				case <-started:
+				case <-r.Context().Done():
+					return
+				}
+			}
+			w.Header().Set("Content-Type", "text/javascript")
+			io.WriteString(w, "document.title='ready'")
+		default:
+			started <- struct{}{}
+			<-r.Context().Done()
+			canceled <- struct{}{}
+		}
+	}))
+	t.Cleanup(server.Close)
+	s, err := New(Config{Origin: server.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	p, err := s.Open(ctx, "/")
+	if err != nil || p.Title != "ready" || p.PendingRequests != 0 || len(p.Warnings) > 0 {
+		t.Fatalf("removed script held up navigation: %+v %v", p, err)
+	}
+	for range 2 {
+		select {
+		case <-canceled:
+		case <-ctx.Done():
+			t.Fatal("removed script download still running")
+		}
+	}
+}

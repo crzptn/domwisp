@@ -16,6 +16,74 @@ type diagnostics struct {
 	names      map[*sobek.Object]string
 	descriptor sobek.Callable
 	unhandled  map[*sobek.Promise]bool
+	rejections []rejection
+}
+
+type rejection struct {
+	promise *sobek.Promise
+	handled bool
+}
+
+func (d *diagnostics) track(promise *sobek.Promise, op sobek.PromiseRejectionOperation) {
+	handled := op == sobek.PromiseRejectionHandle
+	if handled && d.unhandled[promise] {
+		delete(d.unhandled, promise)
+		return
+	}
+	if !handled {
+		d.unhandled[promise] = true
+	}
+	d.rejections = append(d.rejections, rejection{promise, handled})
+}
+
+// notifyRejections runs after Sobek drains promise jobs. A catch registered
+// during the same checkpoint suppresses the unhandled event.
+func (p *page) notifyRejections() error {
+	d := &p.diagnostics
+	batch := d.rejections
+	d.rejections = nil
+	for _, item := range batch {
+		promise := item.promise
+		op := "unhandledrejection"
+		if item.handled {
+			op = "rejectionhandled"
+		} else if !d.unhandled[promise] {
+			continue
+		}
+		delete(d.unhandled, promise)
+		reason := promise.Result()
+		if obj, ok := reason.(*sobek.Object); ok && obj.ExportType() == reflect.TypeFor[*sobek.Exception]() {
+			reason = obj.Export().(*sobek.Exception).Value()
+		}
+		v, err := p.dispatch(sobek.Undefined(), p.vm.ToValue(op), p.vm.ToValue(promise), reason)
+		if err != nil {
+			return p.scriptError("rejection handler failed", err)
+		}
+		if !item.handled && v.ToBoolean() {
+			p.warn(p.describeJS("unhandled promise rejection", reason))
+		}
+	}
+	return nil
+}
+
+func (p *page) reportException(label string, err error) {
+	var ex *sobek.Exception
+	if p.dispatch != nil && errors.As(err, &ex) {
+		var name string
+		var line, column int
+		for _, frame := range ex.Stack() {
+			if pos := frame.Position(); pos.Line > 0 && frame.SrcName() != "platform.js" {
+				name, line, column = frame.SrcName(), pos.Line, pos.Column
+				break
+			}
+		}
+		v, dispatchErr := p.dispatch(sobek.Undefined(), p.vm.ToValue("exception"), ex.Value(),
+			p.vm.ToValue(name), p.vm.ToValue(line), p.vm.ToValue(column))
+		if dispatchErr == nil && !v.ToBoolean() {
+			return
+		}
+	}
+	p.warn(p.scriptError(label, err).Error())
 }
 
 func newDiagnostics(vm *sobek.Runtime) diagnostics {
@@ -85,11 +153,19 @@ func (p *page) missingAPI(obj *sobek.Object) string {
 }
 
 func (p *page) scriptError(label string, err error) error {
+	var syntax *sobek.CompilerSyntaxError
+	if errors.As(err, &syntax) {
+		if syntax.File != nil {
+			pos := syntax.File.Position(syntax.Offset)
+			return fmt.Errorf("%s (SyntaxError) at line %d, column %d", label, pos.Line, pos.Column)
+		}
+		return errors.New(label + " (SyntaxError)")
+	}
 	var ex *sobek.Exception
 	if errors.As(err, &ex) {
 		label = p.describeJS(label, ex.Value())
 		for _, frame := range ex.Stack() {
-			if pos := frame.Position(); pos.Line > 0 {
+			if pos := frame.Position(); pos.Line > 0 && frame.SrcName() != "platform.js" {
 				return fmt.Errorf("%s at line %d, column %d", label, pos.Line, pos.Column)
 			}
 		}

@@ -38,6 +38,7 @@ type Session struct {
 	allowPost      bool
 	client         *http.Client
 	scripts        scriptPolicy
+	cache          scriptCache
 	requestOrigins map[string]bool
 	requests       http.RoundTripper
 	external       http.RoundTripper
@@ -121,6 +122,7 @@ func New(cfg Config) (*Session, error) {
 }
 
 func (s *Session) release() {
+	s.cache = scriptCache{}
 	s.uploads.close()
 	if s.scripts.client != nil {
 		s.scripts.client.CloseIdleConnections()

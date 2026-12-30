@@ -1,0 +1,27 @@
+<!doctype html>
+<p></p>
+<script>
+  const log = value => document.querySelector('p').append(value + ' ')
+  const initial = indexedDB.open('notes', 1)
+  initial.onupgradeneeded = () => initial.result.createObjectStore('inbox')
+  initial.onsuccess = () => {
+    const db = initial.result
+    db.onversionchange = event => log(event.oldVersion + '→' + event.newVersion)
+    const upgrade = indexedDB.open('notes', 2)
+    upgrade.onblocked = () => { log('blocked'); db.close() }
+    upgrade.onupgradeneeded = () => {
+      upgrade.result.createObjectStore('drafts')
+      upgrade.transaction.abort()
+    }
+    upgrade.onerror = () => {
+      log(upgrade.error.name)
+      const reopen = indexedDB.open('notes')
+      reopen.onsuccess = async () => {
+        const existing = reopen.result
+        log(existing.version + ':' + [...existing.objectStoreNames])
+        existing.close()
+        indexedDB.deleteDatabase('notes').onsuccess = async () => log((await indexedDB.databases()).length)
+      }
+    }
+  }
+</script>

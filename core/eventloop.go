@@ -102,7 +102,7 @@ func (t *turn) callback(run func() error) error {
 	p := t.page
 	err := p.withTurn(t, func() error {
 		if err := run(); err != nil {
-			p.warn(p.scriptError("JavaScript callback failed", err).Error())
+			p.reportException("JavaScript callback failed", err)
 		}
 		return nil
 	})

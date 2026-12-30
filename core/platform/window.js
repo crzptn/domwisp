@@ -1,7 +1,9 @@
 const noop = () => {}
 
 Object.assign(globalThis, {
-  XMLSerializer, NodeIterator,
+  indexedDB, IDBFactory, IDBDatabase, IDBRequest, IDBOpenDBRequest, IDBTransaction, IDBVersionChangeEvent,
+  IDBObjectStore, IDBKeyRange, IDBIndex, IDBCursor, IDBCursorWithValue,
+  DOMParser, XMLDocument, XMLSerializer, NodeIterator, PromiseRejectionEvent, CustomElementRegistry, customElements,
   window: globalThis, self: globalThis, top: globalThis, parent: globalThis, frameElement: null, document, DOMException, Event, EventTarget, KeyboardEvent, InputEvent,
   CSSStyleSheet, ShadowRoot, MutationObserver, Attr, Selection, Range, ResizeObserver, IntersectionObserver, IntersectionObserverEntry, CSS, Image, DOMRect, getComputedStyle, NodeFilter, TreeWalker, Node, Element, HTMLElement, SVGElement, SVGSVGElement, Document, DocumentFragment, CharacterData, Text, Comment, DOMTokenList,
   navigator: Object.freeze({
@@ -21,11 +23,18 @@ Object.assign(globalThis, {
   removeEventListener: EventTarget.prototype.removeEventListener.bind(globalThis),
   dispatchEvent: EventTarget.prototype.dispatchEvent.bind(globalThis),
   queueMicrotask, setTimeout, clearTimeout, setInterval, clearInterval: clearTimeout,
-  requestAnimationFrame, cancelAnimationFrame: clearTimeout,
+  requestAnimationFrame, cancelAnimationFrame, Animation, KeyframeEffect,
   crypto, performance, PerformanceObserver, PerformanceEntry, PerformanceMark, PerformanceMeasure, CSSStyleDeclaration, AbortController, AbortSignal, fetch
 })
 
-function dispatch(op, ref, arg, amount) {
+function dispatch(op, ref, arg, amount, column) {
+  if (op === 'exception') return notifyError(ref, arg, amount, column)
+  if (op === 'unhandledrejection' || op === 'rejectionhandled') {
+    const unhandled = op === 'unhandledrejection'
+    if (unhandled) rejectedPromises.add(ref)
+    else if (!rejectedPromises.delete(ref)) return
+    return globalThis.dispatchEvent(new PromiseRejectionEvent(op, {promise: ref, reason: arg, cancelable: unhandled}))
+  }
   if (op === 'task') {
     if (!tasks.length) return false
     tasks.shift()()

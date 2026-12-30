@@ -28,14 +28,23 @@ func (p *page) initModules() {
 	})
 }
 
-func (p *page) parseModule(src *url.URL, code string) (record sobek.ModuleRecord, err error) {
+func (p *page) parseModule(src *url.URL, code string, key scriptKey) (record sobek.ModuleRecord, err error) {
 	// Sobek panics while collecting some destructured exports.
 	defer func() {
 		if recover() != nil {
 			record, err = nil, errors.New("unsupported module syntax")
 		}
 	}()
-	m, err := sobek.ParseModule(src.String(), lowerScript(code), p.resolveModule, parser.WithDisableSourceMaps)
+	source := code
+	if entry, ok := p.s.cache.lookup(key); ok {
+		source = entry.transformed
+	} else {
+		source = lowerScript(code)
+		if source != code {
+			p.s.cache.store(compiledScript{key: key, transformed: source, size: len(source)})
+		}
+	}
+	m, err := sobek.ParseModule(src.String(), source, p.resolveModule, parser.WithDisableSourceMaps)
 	if err != nil {
 		return nil, errors.New("module parsing failed")
 	}
@@ -72,7 +81,7 @@ func (p *page) storeModule(file *moduleFile, resp *response, err error) {
 		file.err = err
 	} else {
 		file.source = resp.body
-		file.record, file.err = p.parseModule(resp.url, resp.body)
+		file.record, file.err = p.parseModule(resp.url, resp.body, p.cacheKey(resp, true))
 	}
 	file.ready = nil
 }
@@ -188,7 +197,7 @@ func (p *page) dynamicImport(ref any, name sobek.Value, capability any) {
 func (p *page) startModule(src *url.URL) *moduleFile {
 	file := &moduleFile{ready: make(chan networkResult, 1)}
 	p.modules[src.String()] = file
-	r := &request{target: src, method: "GET", script: &p.turn.scripts, moduleReady: file.ready}
+	r := &request{target: src, method: "GET", script: &p.turn.scripts, scriptReady: file.ready}
 	done := func(resp *response, err error) error {
 		if file.ready != nil {
 			resp, err = p.checkScript(src, true, resp, err)
@@ -200,7 +209,7 @@ func (p *page) startModule(src *url.URL) *moduleFile {
 		file.waiters = nil
 		return nil
 	}
-	if _, err := p.queueRequest(r, pendingRequest{callback: done}); err != nil {
+	if _, err := p.queueRequest(r, pendingRequest{callback: done, moduleURL: src.String()}); err != nil {
 		done(nil, err)
 	}
 	return file

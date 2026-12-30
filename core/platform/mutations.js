@@ -1,5 +1,16 @@
 const mutationTargets = new WeakMap()
 let observing = 0
+const pendingObservers = new Set()
+
+function notifyObservers() {
+  const observers = [...pendingObservers]
+  pendingObservers.clear()
+  for (const observer of observers) {
+    const records = observer.takeRecords()
+    if (!records.length) continue
+    try { observer.callback(records, observer) } catch (error) { reportError(error) }
+  }
+}
 
 class MutationObserver {
   constructor(callback) {
@@ -27,10 +38,9 @@ class MutationObserver {
   }
   takeRecords() { return this.records.splice(0) }
   enqueue(record) {
-    if (this.records.push(record) === 1) queueMicrotask(() => {
-      const records = this.takeRecords()
-      if (records.length) this.callback(records, this)
-    })
+    this.records.push(record)
+    if (!pendingObservers.size) queueMicrotask(notifyObservers)
+    pendingObservers.add(this)
   }
 }
 
@@ -53,15 +63,18 @@ function mutation(target, type, change) {
 }
 
 function replaceContents(target, write) {
-  if (!observing) return write()
+  if (!observing && !definitions.size) return write()
   if (target instanceof CharacterData) {
     const oldValue = target.data
     write()
     mutation(target, 'characterData', {oldValue})
   } else {
     const removedNodes = [...target.childNodes]
+    const connected = definitions.size && target.isConnected
     write()
     const addedNodes = [...target.childNodes]
     if (removedNodes.length || addedNodes.length) mutation(target, 'childList', {removedNodes, addedNodes})
+    if (connected) for (const node of removedNodes) disconnectTree(node)
+    if (definitions.size) for (const node of addedNodes) connectTree(node)
   }
 }

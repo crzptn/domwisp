@@ -247,13 +247,11 @@ func (p *page) runScript(node *html.Node) error {
 	case "importmap":
 		p.registerImportMap(node)
 		return nil
-	case "", "text/javascript", "application/javascript", "text/ecmascript", "application/ecmascript":
-		if has(node, "nomodule") {
-			return nil
-		}
 	case "module":
 	default:
-		return nil
+		if !classicScript(node) {
+			return nil
+		}
 	}
 	p.startedScripts[node] = true
 	err := p.executeScript(node)
@@ -292,7 +290,7 @@ func (p *page) executeScript(node *html.Node) error {
 		if external {
 			record, err = p.loadModule(src, attr(node, "integrity"))
 		} else {
-			record, err = p.parseModule(src, textContent(node))
+			record, err = p.parseModule(src, textContent(node), scriptKey{})
 		}
 		if err != nil {
 			return err
@@ -311,8 +309,9 @@ func (p *page) executeScript(node *html.Node) error {
 		return nil
 	}
 	code := textContent(node)
+	var key scriptKey
 	if external {
-		resp, err := p.fetchScript(src, false)
+		resp, err := p.classicSource(node, src)
 		if err != nil {
 			return err
 		}
@@ -320,12 +319,13 @@ func (p *page) executeScript(node *html.Node) error {
 			return errors.New("script integrity mismatch")
 		}
 		src, code = resp.url, resp.body
+		key = p.cacheKey(resp, false)
 	}
 	p.currentScript = node
-	_, err := p.vm.RunScript(src.String(), lowerScript(code))
+	err := p.runClassic(src, code, key)
 	p.currentScript = nil
 	if err != nil {
-		p.warn(p.scriptError("page script failed", err).Error())
+		p.reportException("page script failed", err)
 	}
 	return nil
 }
